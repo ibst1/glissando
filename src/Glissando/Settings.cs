@@ -215,12 +215,14 @@ public sealed class Settings
                     .Select(f => new MonitorRect(
                         new Rectangle(int.Parse(f[0]), int.Parse(f[1]), int.Parse(f[2]), int.Parse(f[3])),
                         f.Length > 4 && int.TryParse(f[4], out var n) ? n : 0,
-                        f.Length > 5 ? f[5] : ""))
+                        f.Length > 5 ? f[5] : "",
+                        f.Length > 6 && int.TryParse(f[6], out var shown) ? shown : 0))
                     .ToArray();
             }
             catch (FormatException) { return []; }
         }
-        set => OtherMonitors = string.Join(";", value.Select(m => $"{m.Bounds.X},{m.Bounds.Y},{m.Bounds.Width},{m.Bounds.Height},{m.Number}" + (m.Id != "" ? "," + m.Id : "")));
+        set => OtherMonitors = string.Join(";", value.Select(m => $"{m.Bounds.X},{m.Bounds.Y},{m.Bounds.Width},{m.Bounds.Height},{m.Number}"
+            + (m.Shown > 0 ? $",{m.Id},{m.Shown}" : m.Id != "" ? "," + m.Id : "")));
     }
 
     [JsonIgnore]

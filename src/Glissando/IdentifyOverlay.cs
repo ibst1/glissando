@@ -25,13 +25,13 @@ internal sealed class IdentifyOverlay : Form
         {
             var b = m.Bounds;
             b.Offset(origin);
-            var overlay = new IdentifyOverlay(m.Number > 0 ? m.Number.ToString() : "?", Environment.MachineName, color);
+            var overlay = new IdentifyOverlay(m.Label > 0 ? m.Label.ToString() : "?", Environment.MachineName, color);
             // Sized from the monitor itself (physical pixels), so it looks the same on every screen whatever its scaling.
             int side = Math.Clamp(b.Height / 4, 120, 400);
             int margin = side / 6;
             overlay.Show();
             SetWindowPos(overlay.Handle, HWND_TOPMOST, b.Left + margin, b.Bottom - margin - side, side, side, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            Log.Info($"identify: screen {m.Number} at {b}{(otherPc ? " (asked by the other PC)" : "")}");
+            Log.Info($"identify: screen {m.Label} (DISPLAY{m.Number}) at {b}{(otherPc ? " (asked by the other PC)" : "")}");
         }
     }
 

@@ -75,7 +75,7 @@ internal sealed class PlacementCanvas : Control
         var world = Current.MineInWorld();
         (int index, Point pos)? moved = _drag == DragKind.MineOne ? (_dragIndex, _minePos) : _pending;
         if (moved is { } m && m.index < world.Length)
-            world[m.index] = new MonitorRect(new Rectangle(m.pos, world[m.index].Bounds.Size), world[m.index].Number, world[m.index].Id);
+            world[m.index] = world[m.index] with { Bounds = new Rectangle(m.pos, world[m.index].Bounds.Size) };
         return world;
     }
 
@@ -209,8 +209,10 @@ internal sealed class PlacementCanvas : Control
     private static void DrawTiles(Graphics g, MonitorRect[] tiles, Brush fill, Pen border, Brush text,
         Font numberFont, Font font, float scale, PointF origin, StringFormat fmt, string single)
     {
-        foreach (var (world, number, _) in tiles)
+        foreach (var m in tiles)
         {
+            var world = m.Bounds;
+            int number = m.Label;
             var tile = ToCanvas(world, scale, origin);
             g.FillRectangle(fill, tile);
             g.DrawRectangle(border, tile.X, tile.Y, tile.Width, tile.Height);

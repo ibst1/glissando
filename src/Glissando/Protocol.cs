@@ -196,7 +196,7 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
         if (peerShiftBytes.Length > 200) peerShiftBytes = [];
         if (myShiftBytes.Length > 200) myShiftBytes = [];
         var p = new byte[HelloInfo.FixedSize + monitors.Length * HelloInfo.MonitorSize + ids.Sum(b => 1 + b.Length) + 1 + versionBytes.Length + 3 + udpCount * 4 + 9 + deskBytes.Length + 4
-            + 2 + peerShiftBytes.Length + 2 + myShiftBytes.Length + 4 + nameBytes.Length];
+            + 2 + peerShiftBytes.Length + 2 + myShiftBytes.Length + 4 + 1 + monitors.Length + nameBytes.Length];
         p[0] = HelloInfo.Version;
         p[1] = (byte)(h.CaptureEnabled ? 1 : 0);
         BinaryPrimitives.WriteInt32LittleEndian(p.AsSpan(2), h.PeerOrigin.X);
@@ -249,6 +249,9 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
         // v10: which desk the placement belongs to (Layout.DeskPrint; 0 = none).
         BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(o), h.PlacementDesk);
         o += 4;
+        // v11: the number Display settings shows for each monitor (0 = not known), in the same order.
+        p[o++] = (byte)monitors.Length;
+        foreach (var m in monitors) p[o++] = (byte)Math.Clamp(m.Shown, 0, 255);
         nameBytes.CopyTo(p, o);
         return new(FrameType.Hello, p);
     }
@@ -387,7 +390,7 @@ public sealed record HelloInfo(bool CaptureEnabled, Point PeerOrigin, Size Scree
     ushort UdpPort = 0, IPAddress[]? UdpAddresses = null, string DeskName = "", long DeskNameUpdated = 0, uint ReceiverView = 0,
     string PeerShifts = "", string MyShifts = "", uint PlacementDesk = 0)
 {
-    public const byte Version = 10;   // 5: UDP port+addresses; 6: a monitor id per monitor; 7: the current desk's name and when it was set; 8: ReceiverView; 9: screens moved on their own; 10: PlacementDesk
+    public const byte Version = 11;   // 5: UDP port+addresses; 6: a monitor id per monitor; 7: the current desk's name and when it was set; 8: ReceiverView; 9: screens moved on their own; 10: PlacementDesk; 11: Display settings' number per monitor
     public const int FixedSize = 1 + 1 + 4 + 4 + 2 + 2 + 8 + 16 + 1;
     public const int MonitorSize = 17;
     public const int MaxMonitors = 16;
@@ -449,6 +452,9 @@ public sealed record HelloInfo(bool CaptureEnabled, Point PeerOrigin, Size Scree
         if (p.Length < o + 4) return null;
         uint placementDesk = BinaryPrimitives.ReadUInt32LittleEndian(p.AsSpan(o));
         o += 4;
+        if (p.Length < o + 1 || p[o] != count || p.Length < o + 1 + count) return null;
+        o++;
+        for (int i = 0; i < count; i++) monitors[i] = monitors[i] with { Shown = p[o++] };
         return new HelloInfo(
             p[1] != 0,
             new Point(BinaryPrimitives.ReadInt32LittleEndian(p.AsSpan(2)), BinaryPrimitives.ReadInt32LittleEndian(p.AsSpan(6))),
