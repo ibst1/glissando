@@ -204,7 +204,8 @@ public sealed class Session : IDisposable
     private long _lastPong, _lastLivePing, _lastOneWayReconnect;   // is the peer HEARING us? see TimerLoop
     private int _pingsSincePong;
     private long _linkedSince;   // when the current link came up, for the stuck-handshake watchdog
-    private long _lastActivePing, _lastRttLog, _lastPeriodicHello;
+    private long _lastActivePing, _lastRttLog, _lastPeriodicHello, _lastOffCheck;
+    private uint _lastOff;
     private string _lastHelloSummary = "";
     private double _lastRttLogged;
     private int _queued;
@@ -219,7 +220,8 @@ public sealed class Session : IDisposable
     private void ReconcilePlacement(string why)
     {
         var mine = Layout.MyMonitors();
-        if (why != "start" && RestoreArrangement(mine)) return;
+        // Screens turned off (Layout.OffScreens) have not moved: nothing to put back.
+        if (why != "start" && Layout.OffScreens() == 0 && RestoreArrangement(mine)) return;
         var key = Layout.SetupKey(mine, PeerName ?? "", _s.OtherMonitorList);
         bool peerSwapped = false;
         string? borrowed = null;
@@ -1341,6 +1343,19 @@ public sealed class Session : IDisposable
                 // the link down the cursor stayed blank for minutes under a moving mouse (2026-10-05).
                 long now = Stopwatch.GetTimestamp();
                 if (_injector.Active || (!_capture.Remote && now - _capture.LastLocalMouseTicks < Stopwatch.Frequency / 2)) CursorHider.Restore(CursorHider.Mirror);
+                // Screens turned off or on with their button bring no display change unless DalSegno moves the
+                // primary screen: watch its list of screens that are off instead, every 2 s.
+                if (now - _lastOffCheck > Stopwatch.Frequency * 2)
+                {
+                    _lastOffCheck = now;
+                    uint off = Layout.OffScreens();
+                    if (off != _lastOff)
+                    {
+                        Log.Info($"screens turned off (DalSegno): 0x{_lastOff:X} -> 0x{off:X}; rebuilding the layout");
+                        _lastOff = off;
+                        ScreenChanged();
+                    }
+                }
                 if (!_channel.IsLinked) continue;
                 if (now - _stSince > Stopwatch.Frequency * 2)
                 {

@@ -654,7 +654,12 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         }
         var v = Native.VirtualScreen();
         var ids = MonitorIdentity.Query();
-        var list = LiveScreens()
+        var screens = LiveScreens();
+        // Screens turned off with their button stay in Windows' layout: they are left out as if unplugged.
+        uint off = OffScreens();
+        var on = screens.Where(s => (off & DisplayBit(s.device)) == 0).ToList();
+        if (on.Count > 0) screens = on;
+        var list = screens
             .Select((s, i) => new MonitorRect(
                 new Rectangle(s.bounds.X - v.X, s.bounds.Y - v.Y, s.bounds.Width, s.bounds.Height),
                 DisplayNumber(s.device, i + 1),
@@ -678,6 +683,38 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         }, IntPtr.Zero);
         return list;
     }
+
+    /// <summary>The screens DalSegno found turned off although Windows still counts them (a DisplayPort screen
+    /// switched off with its button stays in the layout, 2026-11-02): bit n-1 for \\.\DISPLAYn, from the
+    /// "DalSegno.OffScreens" property of DalSegno's hidden script window. 0 without DalSegno.</summary>
+    public static uint OffScreens()
+    {
+        IntPtr h = IntPtr.Zero;
+        var title = new System.Text.StringBuilder(512);
+        while ((h = FindWindowExW(IntPtr.Zero, h, "AutoHotkey", null)) != IntPtr.Zero)
+        {
+            title.Clear();
+            GetWindowTextW(h, title, title.Capacity);
+            var t = title.ToString();
+            // "...\DalSegno.ahk - AutoHotkey v2..." or the release's DalSegno.exe; not DalSegnoPower/DalSegnoProbe
+            if (t.Contains(@"\DalSegno.ahk", StringComparison.OrdinalIgnoreCase) || t.Contains(@"\DalSegno.exe", StringComparison.OrdinalIgnoreCase))
+                return (uint)(long)GetPropW(h, "DalSegno.OffScreens");
+        }
+        return 0;
+    }
+
+    private static uint DisplayBit(string deviceName)
+    {
+        int n = DisplayNumber(deviceName, 0);
+        return n >= 1 && n <= 32 ? 1u << (n - 1) : 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string? className, string? title);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder text, int max);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr GetPropW(IntPtr hWnd, string name);
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr data);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
