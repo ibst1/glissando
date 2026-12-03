@@ -420,4 +420,53 @@ public class ArrangementToRestoreTests
     {
         Assert.Equal(0u, Layout.DeskPrint("0,0,1920,1200#1@LGD0791||"));
     }
+
+    // RS at the clinic lab (laptop panel bottom left, two screens to its right) and LU with three screens around
+    // its laptop panel, 2026-12-03. LU sent the placement from its laptop-alone desk: LU's top row stood on RS's panel.
+    private static readonly MonitorRect[] RsLab =
+    [
+        new(new Rectangle(1932, 0, 1920, 1080), 6),
+        new(new Rectangle(0, 952, 1920, 1200), 1),
+        new(new Rectangle(1920, 1080, 1920, 1080), 5),
+    ];
+
+    private static readonly MonitorRect[] LuFour =
+    [
+        new(new Rectangle(11, 0, 1920, 1080), 2),
+        new(new Rectangle(1931, 0, 1920, 1080), 3),
+        new(new Rectangle(0, 1084, 1920, 1200), 1),
+        new(new Rectangle(1920, 1080, 1920, 1080), 4),
+    ];
+
+    [Fact]
+    public void IsUsable_PeerOnTopOfMyScreen_IsNot()
+    {
+        Assert.False(Layout.IsUsable(RsLab, LuFour, new Point(-1920, 952)));
+    }
+
+    [Fact]
+    public void IsUsable_PeerBesideNothing_IsNot()
+    {
+        Assert.False(Layout.IsUsable(RsLab, LuFour, new Point(-10000, 0)));
+    }
+
+    [Fact]
+    public void IsUsable_PeerFlushBeside_Is()
+    {
+        Assert.True(Layout.IsUsable(RsLab, LuFour, new Point(-3851, 0)));
+    }
+
+    [Fact]
+    public void MakeUsable_OverlappingPlacement_SnapsClearWithACrossing()
+    {
+        var o = Layout.MakeUsable(RsLab, LuFour, new Point(-1920, 952));
+        Assert.True(Layout.IsUsable(RsLab, LuFour, o));
+        Assert.False(Layout.Overlaps(RsLab, LuFour, o));
+    }
+
+    [Fact]
+    public void MakeUsable_UsablePlacement_StaysAsItIs()
+    {
+        Assert.Equal(new Point(-3851, 0), Layout.MakeUsable(RsLab, LuFour, new Point(-3851, 0)));
+    }
 }

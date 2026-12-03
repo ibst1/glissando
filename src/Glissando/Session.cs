@@ -204,7 +204,8 @@ public sealed class Session : IDisposable
     private long _lastPong, _lastLivePing, _lastOneWayReconnect;   // is the peer HEARING us? see TimerLoop
     private int _pingsSincePong;
     private long _linkedSince;   // when the current link came up, for the stuck-handshake watchdog
-    private long _lastActivePing, _lastRttLog, _lastPeriodicHello;
+    private long _lastActivePing, _lastRttLog, _lastPeriodicHello, _lastOffCheck;
+    private uint _lastOff;
     private string _lastHelloSummary = "";
     private double _lastRttLogged;
     private int _queued;
@@ -213,13 +214,15 @@ public sealed class Session : IDisposable
     private readonly Dictionary<byte, (byte total, byte[]?[] chunks)> _clipIn = [];
     private string _setupKey = "";
     private uint _lastStaleView, _lastOtherDesk;
+    private long _refusedPlacement = -1;
 
     /// <summary>The screen setup changed (start, displays added or removed, the peer's monitors arrived): bring
     /// in the placement remembered for it, or remember the current one for a setup seen for the first time.</summary>
     private void ReconcilePlacement(string why)
     {
         var mine = Layout.MyMonitors();
-        if (why != "start" && RestoreArrangement(mine)) return;
+        // Screens turned off (Layout.OffScreens) have not moved: nothing to put back.
+        if (why != "start" && Layout.OffScreens() == 0 && RestoreArrangement(mine)) return;
         var key = Layout.SetupKey(mine, PeerName ?? "", _s.OtherMonitorList);
         bool peerSwapped = false;
         string? borrowed = null;
@@ -271,6 +274,7 @@ public sealed class Session : IDisposable
                 // Same panels, moved (rearranged in Display settings, perhaps from Glissando's own Screens tab): the
                 // other PC still stands beside the panel it stood beside, so carry the placement by that panel.
                 var carriedOrigin = Layout.CarryPlacement(new Point(only.PeerX, only.PeerY), pick, key) ?? new Point(only.PeerX, only.PeerY);
+                carriedOrigin = Layout.MakeUsable(mine, _s.OtherMonitorList, carriedOrigin, Layout.ParseShifts(mine, only.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, only.PeerShifts));
                 _s.PeerX = carriedOrigin.X; _s.PeerY = carriedOrigin.Y; _s.PlacementUpdated = only.Updated;
                 _s.PeerShifts = only.PeerShifts; _s.MyShifts = only.MyShifts;
                 _s.RememberPlacement(key);
@@ -290,6 +294,8 @@ public sealed class Session : IDisposable
                 // over by a screen the two share - or, with none, not filed at all: the docked placement stored
                 // as is under the laptop-alone desk put the other PC at a corner (2026-10-09).
                 Point? carried = Layout.IsCompleteSetupKey(previous) ? Layout.CarryPlacement(new Point(px, py), previous, key) : new Point(px, py);
+                if (carried is Point raw)
+                    carried = Layout.MakeUsable(mine, _s.OtherMonitorList, raw, Layout.ParseShifts(mine, _s.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, _s.PeerShifts));
                 if (carried is not Point c)
                 {
                     // The placement in use is another desk's: start from the default rather than leave its numbers
@@ -1124,12 +1130,34 @@ public sealed class Session : IDisposable
         }
         _lastOtherDesk = 0;
         long ours = ClaimedPlacementUpdated;
-        bool newer = hello.PlacementUpdated > ours;
+        bool newer = hello.PlacementUpdated > ours, claim = false;
         // Nobody has saved a placement yet and the two defaults disagree (both say "the other PC is to my
         // right"): let the PC with the greater name adopt the other's view, so the pair is at least consistent
         // and the cursor can come back. Saving in the settings dialog on either PC replaces this.
         bool tieBreak = !newer && hello.PlacementUpdated == ours && (theirView != myView || hello.PeerShifts != _s.MyShifts || hello.MyShifts != _s.PeerShifts)
             && string.CompareOrdinal(Environment.MachineName, hello.Name) > 0;
+        // A placement that puts the other PC's screens on top of ours (or beside none of them) is not this desk's,
+        // however new: it was carried from a desk with other screens. Keep ours - made usable - and claim it as the
+        // newer edit, so the other PC takes it instead (see Layout.IsUsable).
+        var mineNow = Layout.MyMonitors();
+        if ((newer || tieBreak) && !Layout.IsUsable(mineNow, _s.OtherMonitorList, theirView,
+                Layout.ParseShifts(mineNow, hello.PeerShifts), Layout.ParseShifts(_s.OtherMonitorList, hello.MyShifts)))
+        {
+            var keep = Layout.MakeUsable(mineNow, _s.OtherMonitorList, new Point(_s.PeerX ?? myView.X, _s.PeerY ?? myView.Y),
+                Layout.ParseShifts(mineNow, _s.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, _s.PeerShifts));
+            Log.Info($"{hello.Name} sends a placement that puts its screens on top of this PC's (or beside none): not adopting it; keeping ours, other PC at {keep}");
+            newer = tieBreak = false;
+            if (_refusedPlacement != hello.PlacementUpdated && Layout.IsCompleteSetupKey(_setupKey))
+            {
+                _refusedPlacement = hello.PlacementUpdated;
+                _s.PeerX = keep.X;
+                _s.PeerY = keep.Y;
+                _s.PlacementUpdated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), hello.PlacementUpdated + 1);
+                _s.RememberPlacement(_setupKey);
+                changed = true;
+                claim = true;
+            }
+        }
         if (newer || tieBreak)
         {
             Log.Info($"adopting placement from {hello.Name}{(tieBreak ? " (tie-break)" : "")}: peer origin at {theirView}");
@@ -1158,6 +1186,7 @@ public sealed class Session : IDisposable
         RebuildLayout();
         try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         SettingsChanged?.Invoke();
+        if (claim && Linked) SendHello();
     }
 
     // ---- sending -----------------------------------------------------------------
@@ -1341,6 +1370,19 @@ public sealed class Session : IDisposable
                 // the link down the cursor stayed blank for minutes under a moving mouse (2026-10-05).
                 long now = Stopwatch.GetTimestamp();
                 if (_injector.Active || (!_capture.Remote && now - _capture.LastLocalMouseTicks < Stopwatch.Frequency / 2)) CursorHider.Restore(CursorHider.Mirror);
+                // Screens turned off or on with their button bring no display change unless DalSegno moves the
+                // primary screen: watch its list of screens that are off instead, every 2 s.
+                if (now - _lastOffCheck > Stopwatch.Frequency * 2)
+                {
+                    _lastOffCheck = now;
+                    uint off = Layout.OffScreens();
+                    if (off != _lastOff)
+                    {
+                        Log.Info($"screens turned off (DalSegno): 0x{_lastOff:X} -> 0x{off:X}; rebuilding the layout");
+                        _lastOff = off;
+                        ScreenChanged();
+                    }
+                }
                 if (!_channel.IsLinked) continue;
                 if (now - _stSince > Stopwatch.Frequency * 2)
                 {
