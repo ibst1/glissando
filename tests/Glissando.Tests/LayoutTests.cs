@@ -464,6 +464,58 @@ public class ArrangementToRestoreTests
         Assert.False(Layout.Overlaps(RsLab, LuFour, o));
     }
 
+    // "2. RS vä; LU hö": the same seven panels, with the two HPN3682 screens plugged into LU then.
+    private const string RsLeftLuRight =
+        "0,0,1920,1200#1@LGD0791_4&2ac7733a&0&UID8388688|MEDJR7LNB4|3850,0,1920,1080#3@HPN3683-CNK21915LB;10,12,1920,1080#6@HPN3682-6CM24720QZ;"
+        + "1930,12,1920,1080#2@HPN3905-CN432215FV;3850,1080,1920,1080#4@HPN345B-3CQ9521MNQ;0,1092,1920,1080#5@HPN3682-CNK2050ZR2;1930,1093,1920,1200#1@CSW164A_4&165b5f22&1&UID8388688";
+
+    private static readonly MonitorRect[] RsLabIds =
+    [
+        new(new Rectangle(1932, 0, 1920, 1080), 6, "HPN3682-6CM24720QZ"),
+        new(new Rectangle(0, 952, 1920, 1200), 1, "LGD0791_4&2ac7733a&0&UID8388688"),
+        new(new Rectangle(1920, 1080, 1920, 1080), 5, "HPN3682-CNK2050ZR2"),
+    ];
+
+    private static readonly MonitorRect[] LuFourIds =
+    [
+        new(new Rectangle(11, 0, 1920, 1080), 2, "HPN3905-CN432215FV"),
+        new(new Rectangle(1931, 0, 1920, 1080), 3, "HPN3683-CNK21915LB"),
+        new(new Rectangle(0, 1084, 1920, 1200), 1, "CSW164A_4&165b5f22&1&UID8388688"),
+        new(new Rectangle(1920, 1080, 1920, 1080), 4, "HPN345B-3CQ9521MNQ"),
+    ];
+
+    [Fact]
+    public void PlaceByPanels_ScreensMovedToTheOtherPc_KeepTheirPlaces()
+    {
+        var r = Layout.PlaceByPanels([(RsLeftLuRight, new Point(1920, -972), "", "", 1790670146618)], RsLabIds, LuFourIds);
+        Assert.NotNull(r);
+        Assert.Equal(RsLeftLuRight, r.Value.Key);
+        // LU stood right of RS, its laptop panel level with RS's lower HP screen: Windows' few-pixel nudges aside.
+        Assert.InRange(r.Value.Origin.X, 3840, 3860);
+        Assert.InRange(r.Value.Origin.Y, -16, 16);
+        Assert.True(Layout.IsUsable(RsLabIds, LuFourIds, r.Value.Origin));
+    }
+
+    [Fact]
+    public void PlaceByPanels_APanelNeverSeen_IsNone()
+    {
+        var lu = LuFourIds.Select((m, i) => i == 0 ? m with { Id = "NEW-PANEL" } : m).ToArray();
+        Assert.Null(Layout.PlaceByPanels([(RsLeftLuRight, new Point(1920, -972), "", "", 1)], RsLabIds, lu));
+    }
+
+    [Fact]
+    public void PlaceByPanels_PanelsRearranged_IsNone()
+    {
+        // RS's two screens swapped places since: that desk no longer says where they stand.
+        var rs = RsLabIds.Select(m => m.Number switch
+        {
+            6 => m with { Bounds = new Rectangle(1920, 1080, 1920, 1080) },
+            5 => m with { Bounds = new Rectangle(1932, 0, 1920, 1080) },
+            _ => m,
+        }).ToArray();
+        Assert.Null(Layout.PlaceByPanels([(RsLeftLuRight, new Point(1920, -972), "", "", 1)], rs, LuFourIds));
+    }
+
     [Fact]
     public void MakeUsable_UsablePlacement_StaysAsItIs()
     {

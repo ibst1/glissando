@@ -244,6 +244,14 @@ public sealed class Session : IDisposable
         if (key == _setupKey) return;
         var previous = _setupKey;
         _setupKey = key;
+        // A remembered placement that puts the other PC's screens on top of ours was never right for this desk (one
+        // taken from the other PC before Layout.IsUsable was checked, 2026-12-03): forget it and place afresh.
+        if (_s.Placements.TryGetValue(key, out var remembered) && !Layout.IsUsable(mine, _s.OtherMonitorList, new Point(remembered.PeerX, remembered.PeerY),
+                Layout.ParseShifts(mine, remembered.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, remembered.PeerShifts)))
+        {
+            Log.Info($"screen setup ({why}): the placement remembered for this desk, other PC at ({remembered.PeerX},{remembered.PeerY}), puts its screens on top of this PC's or beside none; forgetting it");
+            _s.Placements.Remove(key);
+        }
         if (_s.RecallPlacement(key, out bool changed))
         {
             Log.Info($"screen setup ({why}): recalled placement, other PC at ({_s.PeerX},{_s.PeerY}){(changed ? "" : " (as now)")}");
@@ -268,6 +276,25 @@ public sealed class Session : IDisposable
             // (2026-10-17).
             bool sameDeskAsBefore = Layout.IsCompleteSetupKey(previous) && Layout.SameScreens(previous, key);
             string? pick = matches.Length == 1 ? matches[0] : borrowed != null && matches.Contains(borrowed) ? borrowed : null;
+            // No remembered desk with these screens on each PC, but one where all of them stood - some plugged into
+            // the other PC then: they have not moved, so neither has the other PC (see Layout.PlaceByPanels).
+            if (pick == null && !sameDeskAsBefore
+                && Layout.PlaceByPanels(_s.Placements.Where(kv => kv.Key != key).Select(kv => (kv.Key, new Point(kv.Value.PeerX, kv.Value.PeerY), kv.Value.PeerShifts, kv.Value.MyShifts, kv.Value.Updated)),
+                    mine, _s.OtherMonitorList) is { } placed)
+            {
+                var (byPanels, fromDesk) = placed;
+                var from = _s.Placements[fromDesk];
+                // As an edit made now: a placement the other PC carried here from another desk must not win over it.
+                _s.PeerX = byPanels.X; _s.PeerY = byPanels.Y; _s.PlacementUpdated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), from.Updated);
+                _s.PeerShifts = ""; _s.MyShifts = "";
+                _s.RememberPlacement(key);
+                try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
+                Log.Info($"screen setup ({why}): new, but every screen here stood at a remembered desk{(from.Name != "" ? $" (\"{from.Name}\")" : "")}: placing the other PC by them, at ({byPanels.X},{byPanels.Y})");
+                RebuildLayout();
+                SettingsChanged?.Invoke();
+                if (Linked) SendHello();
+                return;
+            }
             if (pick != null && !sameDeskAsBefore)
             {
                 var only = _s.Placements[pick];
