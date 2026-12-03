@@ -106,6 +106,14 @@ public sealed class Session : IDisposable
     /// <summary>True while mirror pixels can travel over the shared IP network instead of BLE.</summary>
     public bool UdpUp => _udp?.Up ?? false;
 
+    /// <summary>True while a network cable runs straight between the two PCs and answers: then everything but
+    /// the control plane goes over it, ahead of Bluetooth (see <see cref="Enqueue"/>).</summary>
+    public bool CableUp => _udp is { Up: true, Direct: true } && Authenticated;
+
+    // When this PC's addresses last changed (0 = no change pending): the peer hears the new ones in a Hello a
+    // moment later, once the burst of change events has settled.
+    private long _addressesChangedAt;
+
     /// <summary>Raised on the receive thread with each incoming window-mirroring frame; the tray marshals it to
     /// the UI thread and into a MirrorReceiver.</summary>
     public event Action<Frame>? MirrorReceived;
@@ -136,7 +144,7 @@ public sealed class Session : IDisposable
             do id = (byte)(id == 255 ? 1 : id + 1); while (_mirrors.ContainsKey(id));
             _lastMirrorId = id;
             m = new Mirror.MirrorSender(hwnd, id, () => { lock (_mirrorGate) return _mirrors.Count; }, Enqueue, () => Volatile.Read(ref _queued),
-                slowLink: !_channel.IsCentral, hide: _s.HideMirroredWindow, udpUp: () => UdpUp, sendUdp: SendUdp);
+                slowLink: !_channel.IsCentral, hide: _s.HideMirroredWindow, udpUp: () => UdpUp, sendUdp: SendUdp, cableUp: () => CableUp);
             m.Gone += gone => StopMirror(gone.Hwnd);
             _mirrors[id] = m;
         }
@@ -402,6 +410,13 @@ public sealed class Session : IDisposable
                 _udp = new UdpPixelLink();
                 _udp.Received += OnUdpReceived;
                 _udp.UpChanged += up => { if (!up) Log.Info("udp: mirror pixels back on BLE"); StateChanged?.Invoke(); };
+                _udp.DirectChanged += direct =>
+                {
+                    Log.Info(direct ? "cable: a cable runs straight to the other PC; input, mirror and clipboard go over it ahead of Bluetooth"
+                                    : "cable: gone; back on the network path or Bluetooth");
+                    StateChanged?.Invoke();
+                };
+                _udp.AddressesChanged += () => Interlocked.Exchange(ref _addressesChangedAt, Stopwatch.GetTimestamp());
                 Log.Info($"udp: pixel path listening on port {_udp.LocalPort}");
             }
             catch (Exception ex) { Log.Warn("udp: pixel path unavailable: " + ex.Message); _udp = null; }
@@ -573,7 +588,7 @@ public sealed class Session : IDisposable
         sb.AppendLine($"Bluetooth health: this PC {Transport.BleHealth.Describe(Transport.BleHealth.Current)}{(Transport.BleHealth.LastSign != "" ? $" (last sign: {Transport.BleHealth.LastSign})" : "")}; {PeerName} {Transport.BleHealth.Describe(PeerBluetooth)}");
         sb.AppendLine($"State: controlling={Controlling} controlled={Controlled} keysForwarded={_capture.ForwardKeys} locked={Locked} sessionLocked={LocalLocked} peerLocked={PeerLocked} powerSaving={_powerSaving} peerPowerSaving={PeerPowerSaving} idle={Native.IdleMs() / 1000} s");
         sb.AppendLine($"Counters: movesForwarded={Interlocked.Read(ref _capture.MovesForwarded)} rejectedPackets={Rejected} queued={Volatile.Read(ref _queued)} dedupSeen={_dedupSeen.Count}");
-        sb.AppendLine(_udp == null ? "UDP pixel path: off" : $"UDP pixel path: port {_udp.LocalPort} up={_udp.Up} peer={_udp.Peer?.ToString() ?? "-"} sent={_udp.SentBytes / 1024} kB received={_udp.ReceivedBytes / 1024} kB");
+        sb.AppendLine(_udp == null ? "UDP pixel path: off" : $"UDP pixel path: port {_udp.LocalPort} up={_udp.Up} cable={_udp.Direct} peer={_udp.Peer?.ToString() ?? "-"} sent={_udp.SentBytes / 1024} kB received={_udp.ReceivedBytes / 1024} kB");
         sb.AppendLine($"Printing: acceptHere={_s.AcceptPrintJobs} peerPrinters={(PeerPrinters is { } pp ? $"{pp.All.Length}, default \"{pp.Default}\"" : "unknown")} folderPrinter=\"{_s.PrintPrinter}\" pending={PrintsPending} {PrintProgress}");
         sb.AppendLine($"Settings: ble={_s.Ble} capture={_s.CaptureEnabled} clipboard={_s.SyncClipboard} hideCursor={_s.HideCursorWhileControlling} powerSave={_s.PowerSaveWhenIdle} keepalive={_s.KeepaliveMs} timeout={_s.PeerTimeoutMs} passphrase={(string.IsNullOrEmpty(_s.Passphrase) ? "(empty)" : $"set, {_s.Passphrase.Length} chars")} placementUpdated={_s.PlacementUpdated}");
         sb.AppendLine($"Layout: peerOrigin={layout.PeerOrigin} virtualScreen={Layout.MyVirtualScreen()}");
@@ -1276,8 +1291,29 @@ public sealed class Session : IDisposable
         lock (_relGate) { _dedupSeen.Clear(); _dedupOrder.Clear(); }
     }
 
+    /// <summary>The control plane stays on Bluetooth even when a cable is there: the handshake, the pings that
+    /// measure and watch the Bluetooth link, and its own framing. A cable can be pulled at any moment; Bluetooth is
+    /// the link that is always there.</summary>
+    private static bool StaysOnBluetooth(FrameType t) => t is FrameType.Hello or FrameType.HelloAck or FrameType.Ping
+        or FrameType.Pong or FrameType.Bye or FrameType.Reliable or FrameType.Ack or FrameType.UdpProbe or FrameType.Batch;
+
+    /// <summary>Over the cable, when one runs straight to the other PC; false when there is none (or this frame
+    /// stays on Bluetooth), and the caller queues it on Bluetooth as before.</summary>
+    private bool TrySendCable(Frame f)
+    {
+        if (StaysOnBluetooth(f.Type)) return false;
+        var c = _cryptoUdp;
+        var u = _udp;
+        if (c == null || u is not { Up: true, Direct: true } || !Authenticated) return false;
+        return u.Send(c.Seal(f.Encode()));
+    }
+
     private void Enqueue(Frame f)
     {
+        // A cable straight to the other PC comes first: no queue, no pacing, well under a millisecond. Keys,
+        // buttons and the control frames still go over Bluetooth as well (the copies Send makes): if the cable is
+        // pulled mid-keystroke the key-up must still arrive, and the far side drops whichever copy comes second.
+        if (TrySendCable(f) && !IsReliableType(f.Type)) return;
         // Drop mouse moves rather than let a stalled link build a long queue.
         if (f.Type == FrameType.MouseMove && Volatile.Read(ref _queued) > 64) return;
         if (f.Type == FrameType.MirrorPointer && Volatile.Read(ref _queued) > 64) return;
@@ -1524,6 +1560,15 @@ public sealed class Session : IDisposable
                 // The UDP pixel path: once a second, knock on the peer's candidates until one answers, then keep
                 // the hole open; and let the path lapse after a few seconds of silence. Sealed like any frame,
                 // so a stray datagram from elsewhere can never bring it up.
+                // A cable plugged in or pulled changes this PC's addresses: tell the other PC once the change has
+                // settled, so it knocks on the new ones at once instead of at the next minute's Hello.
+                long changedAt = Interlocked.Read(ref _addressesChangedAt);
+                if (changedAt != 0 && Authenticated && now - changedAt > Stopwatch.Frequency * 2
+                    && Interlocked.CompareExchange(ref _addressesChangedAt, 0, changedAt) == changedAt)
+                {
+                    Log.Info("udp: this PC's network addresses changed; telling the other PC");
+                    SendHello();
+                }
                 if (_udp != null && Authenticated && _cryptoUdp is { } cu && now - _lastUdpTick > Stopwatch.Frequency)
                 {
                     _lastUdpTick = now;
@@ -1702,6 +1747,7 @@ public sealed class Session : IDisposable
             if (!Linked) return $"Looking for the other PC ({TransportStatus})";
             if (!Authenticated) return TransportStatus.StartsWith("other PC runs") ? TransportStatus : "Linked, authenticating (do both passphrases match?)";
             string rtt = RttMs > 0 ? $", {RttMs:F0} ms" : "";
+            if (CableUp) rtt += ", over cable";
             // Show the peer's build next to its name; flag it when it differs from ours.
             string peer = string.IsNullOrEmpty(PeerVersion) ? PeerName
                 : PeerVersion == Program.Version ? $"{PeerName} [{PeerVersion}]"

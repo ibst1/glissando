@@ -20,6 +20,14 @@ namespace Glissando.Transport;
 /// Up means: a datagram from the peer decrypted within the last few seconds. Probes go once a second to
 /// every candidate until one answers; the endpoint that answers is the peer from then on. At work the two
 /// networks may not route to each other at all; then this never comes up and BLE carries the pixels as before.
+///
+/// A network cable straight between the two PCs (a free dock port to the other dock, the office networks on
+/// Wi-Fi) is the best path there is: a network of their own, gigabit, that no office network ever sees. Such a
+/// "direct" peer is one on an Ethernet card without a default gateway, or on a link-local 169.254 address
+/// (what Windows gives a cable with no DHCP server on it). When the peer answers on a direct address the path
+/// moves there and stays there while it answers; probes keep knocking on direct candidates while the path runs
+/// over anything else, so plugging the cable in moves the path within a second or two. The session then sends
+/// everything but the control plane over it, ahead of Bluetooth (see Session.Enqueue).
 /// </summary>
 internal sealed class UdpPixelLink : IDisposable
 {
@@ -30,7 +38,7 @@ internal sealed class UdpPixelLink : IDisposable
     private readonly object _gate = new();
     private IPEndPoint[] _candidates = [];
     private IPEndPoint? _peer;
-    private long _lastRx;
+    private long _lastRx, _lastDirectRx;
     private long _sentBytes, _recvBytes;
 
     /// <summary>Raised on the receive thread with a datagram and where it came from.</summary>
@@ -39,6 +47,13 @@ internal sealed class UdpPixelLink : IDisposable
     public event Action<bool>? UpChanged;
 
     public bool Up { get; private set; }
+    /// <summary>True while the path runs over a cable straight between the two PCs.</summary>
+    public bool Direct { get; private set; }
+    /// <summary>Raised when the path moves onto or off a direct cable.</summary>
+    public event Action<bool>? DirectChanged;
+    /// <summary>Raised when this PC's network addresses change (a cable plugged in or pulled): the peer needs
+    /// to hear the new candidates.</summary>
+    public event Action? AddressesChanged;
     public int LocalPort { get; }
     public IPEndPoint? Peer { get { lock (_gate) return _peer; } }
     public long SentBytes => Interlocked.Read(ref _sentBytes);
@@ -50,58 +65,150 @@ internal sealed class UdpPixelLink : IDisposable
         // Windows reports an ICMP port-unreachable for an earlier send as a ConnectionReset on the next
         // receive; while probing candidates that will happen constantly. Turn it off (SIO_UDP_CONNRESET).
         try { _udp.Client.IOControl(unchecked((int)0x9800000C), [0, 0, 0, 0], null); } catch { }
+        // A whole-window change over a cable is hundreds of datagrams in one burst; Windows' default receive
+        // buffer (64 kB) overflows long before the receive loop drains it, and every datagram past that is lost.
+        try { _udp.Client.ReceiveBufferSize = 8 << 20; _udp.Client.SendBufferSize = 4 << 20; } catch { }
         LocalPort = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+        RefreshDirectSubnets();
+        NetworkChange.NetworkAddressChanged += OnAddressChanged;
         Task.Run(ReceiveLoop);
     }
 
-    /// <summary>This PC's IPv4 addresses the peer could try: up interfaces, unicast, not loopback or APIPA.</summary>
+    private void OnAddressChanged(object? sender, EventArgs e)
+    {
+        RefreshDirectSubnets();
+        AddressesChanged?.Invoke();
+    }
+
+    // The subnets of this PC's direct cables, as (network, mask); refreshed when the addresses change, since
+    // Confirm runs for every datagram and must not list the network cards each time.
+    private static volatile (uint net, uint mask)[] _directSubnets = [];
+
+    private static bool IsLinkLocal(IPAddress a)
+    {
+        var b = a.GetAddressBytes();
+        return b.Length == 4 && b[0] == 169 && b[1] == 254;
+    }
+
+    private static uint ToUInt(IPAddress a)
+    {
+        var b = a.GetAddressBytes();
+        return (uint)(b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]);
+    }
+
+    private static bool IsWired(NetworkInterface nic) => nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
+        or NetworkInterfaceType.Ethernet3Megabit or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.FastEthernetFx
+        or NetworkInterfaceType.GigabitEthernet;
+
+    /// <summary>A network card that is a cable straight to another PC: wired and without a default gateway (an
+    /// office or home network always has one).</summary>
+    private static bool IsDirectNic(NetworkInterface nic)
+    {
+        if (!IsWired(nic)) return false;
+        try
+        {
+            return !nic.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
+                && !g.Address.Equals(IPAddress.Any));
+        }
+        catch { return false; }
+    }
+
+    private static void RefreshDirectSubnets()
+    {
+        var list = new List<(uint, uint)>();
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up || !IsDirectNic(nic)) continue;
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork || ua.IPv4Mask == null) continue;
+                    uint mask = ToUInt(ua.IPv4Mask);
+                    if (mask == 0) continue;
+                    list.Add((ToUInt(ua.Address) & mask, mask));
+                }
+            }
+        }
+        catch (Exception ex) { Log.Warn("udp: listing direct cables: " + ex.Message); }
+        _directSubnets = [.. list];
+    }
+
+    /// <summary>Whether the peer at this address is reached over a cable straight between the PCs.</summary>
+    public static bool IsDirect(IPAddress a)
+    {
+        if (a.AddressFamily != AddressFamily.InterNetwork) return false;
+        if (IsLinkLocal(a)) return true;
+        uint v = ToUInt(a);
+        foreach (var (net, mask) in _directSubnets) if ((v & mask) == net) return true;
+        return false;
+    }
+
+    /// <summary>This PC's IPv4 addresses the peer could try: up interfaces, unicast, not loopback. A direct
+    /// cable's addresses come first, link-local 169.254 ones included (a cable with no DHCP server gets one of
+    /// those); elsewhere a 169.254 address only means DHCP failed, and is left out.</summary>
     public static IPAddress[] LocalAddresses()
     {
-        var list = new List<IPAddress>();
+        var direct = new List<IPAddress>();
+        var other = new List<IPAddress>();
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                bool cable = IsDirectNic(nic);
                 foreach (var ua in nic.GetIPProperties().UnicastAddresses)
                 {
                     var a = ua.Address;
                     if (a.AddressFamily != AddressFamily.InterNetwork) continue;
                     var b = a.GetAddressBytes();
-                    if (b[0] == 127 || (b[0] == 169 && b[1] == 254)) continue;
-                    list.Add(a);
+                    if (b[0] == 127) continue;
+                    if (cable) direct.Add(a);
+                    else if (!IsLinkLocal(a)) other.Add(a);
                 }
             }
         }
         catch (Exception ex) { Log.Warn("udp: listing addresses: " + ex.Message); }
-        return list.Take(8).ToArray();
+        return direct.Concat(other).Take(8).ToArray();
     }
 
     /// <summary>The peer's Hello told us where it listens.</summary>
     public void SetCandidates(IPAddress[] addresses, int port)
     {
         if (port <= 0 || addresses.Length == 0) return;
-        var c = addresses.Select(a => new IPEndPoint(a, port)).ToArray();
+        // Direct cables first: they are probed first and win when both answer.
+        var c = addresses.Select(a => new IPEndPoint(a, port)).OrderBy(e => IsDirect(e.Address) ? 0 : 1).ToArray();
         lock (_gate)
         {
             if (_candidates.Length == c.Length && _candidates.Zip(c).All(p => p.First.Equals(p.Second))) return;
             _candidates = c;
-            if (_peer != null && !c.Any(e => e.Equals(_peer))) { _peer = null; SetUp(false); }
+            if (_peer != null && !c.Any(e => e.Equals(_peer))) { _peer = null; SetUp(false); SetDirect(false); }
         }
-        Log.Info($"udp: peer candidates {string.Join(", ", c.Select(e => e.ToString()))} (we listen on {LocalPort})");
+        Log.Info($"udp: peer candidates {string.Join(", ", c.Select(e => IsDirect(e.Address) ? e + " (cable)" : e.ToString()))} (we listen on {LocalPort})");
     }
 
-    /// <summary>A datagram from this endpoint decrypted with the session key: it is the peer, and the path is up.</summary>
+    /// <summary>A datagram from this endpoint decrypted with the session key: it is the peer, and the path is up.
+    /// A direct cable wins over any other path and keeps the peer while it answers; another endpoint takes over
+    /// only once the cable has gone quiet.</summary>
     public void Confirm(IPEndPoint from)
     {
-        Interlocked.Exchange(ref _lastRx, Stopwatch.GetTimestamp());
+        long now = Stopwatch.GetTimestamp();
+        Interlocked.Exchange(ref _lastRx, now);
+        bool fromDirect = IsDirect(from.Address);
         bool announce = false;
         lock (_gate)
         {
-            if (_peer == null || !_peer.Equals(from)) { _peer = from; announce = true; }
-            if (!Up) { SetUp(true); announce = false; Log.Info($"udp: path up via {from}"); }
+            bool directAlive = Direct && now - _lastDirectRx < Stopwatch.Frequency * SilenceDownMs / 1000;
+            if (fromDirect) _lastDirectRx = now;
+            if (_peer == null || (!_peer.Equals(from) && (fromDirect || !directAlive)))
+            {
+                announce = _peer != null;
+                _peer = from;
+                SetDirect(fromDirect);
+            }
+            if (!Up) { SetUp(true); announce = false; Log.Info($"udp: path up via {from}{(fromDirect ? " (cable)" : "")}"); }
         }
-        if (announce) Log.Info($"udp: peer now answers from {from}");
+        if (announce) Log.Info($"udp: peer now answers from {from}{(fromDirect ? " (cable)" : "")}");
     }
 
     /// <summary>Send to the confirmed peer; false when the path is down.</summary>
@@ -123,14 +230,26 @@ internal sealed class UdpPixelLink : IDisposable
             if (Up && Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastRx) > Stopwatch.Frequency * SilenceDownMs / 1000)
             {
                 SetUp(false);
+                SetDirect(false);
                 Log.Info("udp: path down (silence)");
             }
-            targets = Up && _peer != null ? [_peer] : _candidates;
+            // Up over something other than a cable: keep knocking on the cable candidates too, so a cable
+            // plugged in now takes over.
+            targets = !Up || _peer == null ? _candidates
+                : Direct ? [_peer]
+                : [_peer, .. _candidates.Where(e => IsDirect(e.Address) && !e.Equals(_peer))];
         }
         foreach (var t in targets)
         {
             try { _udp.Send(probe, probe.Length, t); } catch { }
         }
+    }
+
+    private void SetDirect(bool v)
+    {
+        if (Direct == v) return;
+        Direct = v;
+        ThreadPool.QueueUserWorkItem(_ => DirectChanged?.Invoke(v));
     }
 
     private void SetUp(bool v)
@@ -158,6 +277,7 @@ internal sealed class UdpPixelLink : IDisposable
 
     public void Dispose()
     {
+        NetworkChange.NetworkAddressChanged -= OnAddressChanged;
         _cts.Cancel();
         try { _udp.Dispose(); } catch { }
     }
