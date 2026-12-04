@@ -518,7 +518,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             string role = _session.Controlling ? "controlling" : _session.Controlled ? "controlled" : "linked";
             string peer = string.IsNullOrEmpty(_session.PeerName) ? "" : " " + _session.PeerName;
             string locked = _session.Locked ? ", locked" : "";
-            tip += $": {role}{peer}{locked}";   // no round trip here: it changes all the time (see below)
+            string via = _session.CableUp ? " via cable" : _session.UdpUp ? " via network" : " via Bluetooth";
+            tip += $": {role}{peer}{locked}{via}";   // no round trip here: it changes all the time (see below)
         }
         // Every change of the tooltip or icon is a call into Explorer that waits for its answer, on this UI thread,
         // which also runs our low-level input hooks; with the round trip in the tip it changed with nearly every
@@ -533,6 +534,14 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             : _session.Locked ? _iconLocked
             : _session.Authenticated ? _iconReady
             : _iconIdle;
+        // Which link carries the traffic, as a badge in the icon's lower right corner: a solid white square for
+        // the cable straight to the other PC, a white ring for the shared network (Wi-Fi), none for Bluetooth
+        // alone. Only once linked; before that there is nothing to carry.
+        var badge = !_session.Authenticated ? TrayIcons.Badge.None
+            : _session.CableUp ? TrayIcons.Badge.Cable
+            : _session.UdpUp ? TrayIcons.Badge.Network
+            : TrayIcons.Badge.None;
+        icon = TrayIcons.WithBadge(icon, badge);
         if (_tray.Text != tipText) _tray.Text = tipText;
         if (!ReferenceEquals(_tray.Icon, icon)) _tray.Icon = icon;
     }
@@ -697,8 +706,26 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
 internal static class TrayIcons
 {
-    /// <summary>Rounded dark square with a slur curve; the curve's colour shows the state.</summary>
-    public static Icon Make(Color accent)
+    /// <summary>The link the traffic goes over, drawn as a corner badge.</summary>
+    public enum Badge { None, Network, Cable }
+
+    // One icon per (state icon, badge), made once: the tray swaps icons by reference, and a fresh Icon each
+    // update would be a call into Explorer every time (see TrayContext.UpdateStatus).
+    private static readonly Dictionary<(Icon, Badge), Icon> _badged = [];
+    private static readonly Dictionary<Icon, Color> _accents = [];
+
+    public static Icon WithBadge(Icon plain, Badge badge)
+    {
+        if (badge == Badge.None || !_accents.TryGetValue(plain, out var accent)) return plain;
+        if (!_badged.TryGetValue((plain, badge), out var icon)) _badged[(plain, badge)] = icon = Make(accent, badge);
+        return icon;
+    }
+
+    /// <summary>Rounded dark square with a slur curve; the curve's colour shows the state, a white badge in
+    /// the lower right corner the link (none: Bluetooth).</summary>
+    public static Icon Make(Color accent) { var i = Make(accent, Badge.None); _accents[i] = accent; return i; }
+
+    private static Icon Make(Color accent, Badge badge)
     {
         const int size = 32;
         using var bmp = new Bitmap(size, size);
@@ -711,6 +738,20 @@ internal static class TrayIcons
             g.FillPath(bg, path);
             using var pen = new Pen(accent, 3.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawBezier(pen, new PointF(6, 23), new PointF(11, 6), new PointF(21, 26), new PointF(26, 9));
+            if (badge != Badge.None)
+            {
+                // Big enough to read at 16 px, with a dark rim so it stands apart from the curve.
+                var r = new RectangleF(19, 19, 12, 12);
+                using var rim = new SolidBrush(Color.FromArgb(30, 32, 46));
+                g.FillRectangle(rim, RectangleF.Inflate(r, 1.5f, 1.5f));
+                if (badge == Badge.Cable)
+                    g.FillRectangle(Brushes.White, r);
+                else
+                {
+                    using var ring = new Pen(Color.White, 3f);
+                    g.DrawEllipse(ring, RectangleF.Inflate(r, -1.5f, -1.5f));
+                }
+            }
         }
         IntPtr h = bmp.GetHicon();
         try
