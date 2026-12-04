@@ -220,6 +220,9 @@ internal sealed class MirrorReceiver
         if (_window is { IsDisposed: false } w) w.CloseForMirror();
     }
 
+    /// <summary>True while the viewer follows the pointer, dragged over from the other PC (until the drop).</summary>
+    public bool Carrying => _carry;
+
     /// <summary>The viewer window's handle while it is open, else zero. UI thread only.</summary>
     public IntPtr WindowHandle => _window is { IsDisposed: false, IsHandleCreated: true } w ? w.Handle : IntPtr.Zero;
 

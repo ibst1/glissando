@@ -200,6 +200,27 @@ server, link) and starts over after wake: a live LE server carried through
 suspend once left the Intel stack with a dead GATT server that only a restart
 of Windows cured. Should that happen anyway, the tray icon turns red and a
 balloon says what to do.
+
+### Mirroring from another program (GLISSANDO_CMD)
+
+Other programs on the same PC can start and stop mirrors: send (or post) the
+registered window message `GLISSANDO_CMD` to Glissando's hidden window, the one
+titled exactly `Glissando` in `Glissando.exe`. DalSegno's `/mirror` rules use
+it to put a window on the other PC as soon as it opens.
+
+| wParam | lParam | Result |
+| --- | --- | --- |
+| 1 | window | mirror it to the other PC: 1 started or already mirrored, 0 not (not linked, window gone, too small, Glissando's own) |
+| 2 | window | stop mirroring it: 1 |
+| 3 | window or 0 | status: +1 the other PC is linked, +2 the window is mirrored from here, +4 it is a mirror shown here from the other PC, +8 that mirror is being dragged over right now |
+| 4 | 0 | the build number (0 or no answer: a Glissando without this interface) |
+
+A mirror shown on the receiving PC is an ordinary window of `Glissando.exe`
+titled `<source title> - Glissando mirror`, so a window manager there can
+place it like any other; resizing it resizes the source window, which gets
+its own size back when the mirror stops. Match it by title, not by window
+class: the WinForms class name changes between builds.
+
 ## Security
 
 Every frame is AES-256-GCM encrypted with a key derived from the passphrase
