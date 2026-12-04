@@ -26,8 +26,24 @@ internal sealed class HiddenWindow : Form
 
     protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
 
+    /// <summary>GLISSANDO_CMD: other programs on this PC (DalSegno's /mirror rules) post or send it to this window,
+    /// found by its title "Glissando" in Glissando.exe. wParam is the command, lParam its window; the result
+    /// is the answer (see TrayContext.OnCommand).</summary>
+    public static readonly int WM_GLISSANDO_CMD = (int)RegisterWindowMessage("GLISSANDO_CMD");
+    public Func<int, IntPtr, int>? Command;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string name);
+
     protected override void WndProc(ref Message m)
     {
+        if (WM_GLISSANDO_CMD != 0 && m.Msg == WM_GLISSANDO_CMD && Command is { } cmd)
+        {
+            int r = 0;
+            try { r = cmd((int)m.WParam, m.LParam); } catch (Exception ex) { Log.Warn("GLISSANDO_CMD: " + ex.Message); }
+            m.Result = r;
+            return;
+        }
         if (m.Msg == Native.WM_INPUT) RawInput?.Invoke(m.LParam);
         else if (m.Msg == Native.WM_DISPLAYCHANGE) DisplayChanged?.Invoke();
         base.WndProc(ref m);
@@ -176,6 +192,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.SettingsChanged += () => _window.BeginInvoke(() => _openForm?.Reload(_settings, _session.PeerName));
         _session.IdentifyRequested += () => _window.BeginInvoke(() => IdentifyOverlay.ShowAll(otherPc: true));
         _session.MirrorHotkey += () => _window.BeginInvoke(ToggleActiveMirror);
+        _window.Command = OnCommand;
         // A viewer dragged over the edge to the PC it mirrors: the mirror ends, the original shows there again.
         _session.OwnWindowDraggedOut += (h, endsHere) => _window.BeginInvoke(() =>
         {
@@ -370,7 +387,55 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         UpdateTray();
     }
 
-    private string PeerLabel => string.IsNullOrEmpty(_session.PeerName) ? "the other PC" : _session.PeerName;
+    /// <summary>GLISSANDO_CMD from another program on this PC (on the UI thread). wParam:
+    /// 1 = mirror window lParam to the other PC: 1 started or already mirrored, 0 not (no other PC linked, the
+    ///     window gone, too small or Glissando's own);
+    /// 2 = stop mirroring window lParam: 1;
+    /// 3 = status: +1 the other PC is linked, +2 window lParam is mirrored from here, +4 it is a mirror shown here
+    ///     from the other PC, +8 that mirror is being dragged over from there right now (leave it be);
+    /// 4 = version: the build number (Program.Version's last part), so a caller can tell an old Glissando.</summary>
+    private int OnCommand(int cmd, IntPtr hwnd)
+    {
+        switch (cmd)
+        {
+            case 1:
+            {
+                if (!_session.Authenticated || hwnd == IntPtr.Zero) return 0;
+                if (_session.IsMirroring(hwnd)) return 1;
+                if (Mirror.WindowCapture.ProcessId(hwnd) == (uint)Environment.ProcessId) return 0;
+                if (Mirror.WindowCapture.SizeOf(hwnd) == null) return 0;
+                bool ok = _session.StartMirror(hwnd);
+                Log.Info($"GLISSANDO_CMD: mirror {hwnd:X} \"{Mirror.WindowCapture.Title(hwnd)}\" asked by another program: {(ok ? "started" : "not started")}");
+                UpdateTray();
+                return ok ? 1 : 0;
+            }
+            case 2:
+                if (_session.IsMirroring(hwnd))
+                {
+                    Log.Info($"GLISSANDO_CMD: stop mirroring {hwnd:X} asked by another program");
+                    _session.StopMirror(hwnd);
+                    UpdateTray();
+                }
+                return 1;
+            case 3:
+            {
+                int r = _session.Authenticated ? 1 : 0;
+                if (hwnd != IntPtr.Zero && _session.IsMirroring(hwnd)) r |= 2;
+                if (hwnd != IntPtr.Zero)
+                {
+                    Mirror.MirrorReceiver? rx;
+                    lock (_mirrorRx) rx = _mirrorRx.Values.FirstOrDefault(x => x.WindowHandle == hwnd);
+                    if (rx != null) r |= rx.Carrying ? 4 | 8 : 4;
+                }
+                return r;
+            }
+            case 4:
+                return int.TryParse(Program.Version.Split('.', '+').ElementAtOrDefault(2), out int b) ? b : 0;
+        }
+        return 0;
+    }
+
+    private string PeerLabel =>string.IsNullOrEmpty(_session.PeerName) ? "the other PC" : _session.PeerName;
 
     // ---- printing on the other PC ----
 
