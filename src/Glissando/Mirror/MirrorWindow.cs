@@ -269,7 +269,7 @@ internal sealed class MirrorWindow : Form
                 long lp = m.LParam.ToInt64();
                 ushort vk = (ushort)(m.WParam.ToInt64() & 0xFFFF);
                 ushort scan = (ushort)((lp >> 16) & 0xFF);
-                bool ext = ((lp >> 24) & 1) != 0;
+                bool ext = Native.TrackedExt(vk, ((lp >> 24) & 1) != 0);
                 var key = (vk, scan, ext);
                 if (up) _held.Remove(key); else _held.Add(key);
                 Input?.Invoke(Frame.MirrorKey(_id, vk, scan, up, ext));

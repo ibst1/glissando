@@ -91,6 +91,29 @@ public sealed class InputCapture : IDisposable
         }
     }
 
+    // A touch of this PC's own mouse took the keyboard back from the other PC: a palm on the touchpad, or a
+    // nudged mouse, while typing into a mirror on the other PC. The next key then typed here, into the hidden
+    // mirrored window, and showed it again (CytoRegions, 2026-12-04). Only a button, a wheel turn or a real
+    // movement (JitterPx within JitterWindowMs) counts as using this mouse.
+    // The same holds for taking control back while the other PC drives this one: a stray move here ended
+    // the other PC's control in the middle of its work (16:00:46, 2026-12-04).
+    // Only this mouse's own travel is summed: the hook's point minus where the cursor is before the move.
+    // The point alone is no measure while the other PC moves the cursor here; one stray pixel then read as
+    // a jump of everything the other PC had moved since the window began.
+    private const int JitterPx = 24, JitterWindowMs = 400;
+    private int _mouseTravel;
+    private long _mouseTravelSince;
+    private bool DeliberateLocalMouse(int msg, Native.POINT pt)
+    {
+        if (msg != Native.WM_MOUSEMOVE) return true;
+        long now = Stopwatch.GetTimestamp();
+        if (now - _mouseTravelSince > Stopwatch.Frequency * JitterWindowMs / 1000) { _mouseTravel = 0; _mouseTravelSince = now; }
+        if (Native.GetCursorPos(out var cur)) _mouseTravel += Math.Abs(pt.X - cur.X) + Math.Abs(pt.Y - cur.Y);
+        if (_mouseTravel < JitterPx) return false;
+        _mouseTravel = 0; _mouseTravelSince = 0;   // used: the next stray move starts a fresh window
+        return true;
+    }
+
     private long _takeBackAllowedAt;
     /// <summary>Ignore take-back briefly (e.g. right after control starts, while the cursor is being placed).</summary>
     public void SuppressTakeBack(int ms) => _takeBackAllowedAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ms / 1000;
@@ -218,9 +241,14 @@ public sealed class InputCapture : IDisposable
             // hand control back so they can use, and re-share, this machine.
             if ((info.flags & Native.LLMHF_INJECTED) == 0)
             {
-                LastLocalMouseTicks = Stopwatch.GetTimestamp();
-                if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
-                if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
+                // A stray touch (palm on the touchpad, a nudged mouse) is not someone using this PC: it neither
+                // takes the keyboard back nor ends the other PC's control (see DeliberateLocalMouse).
+                if (DeliberateLocalMouse(msg, info.pt))
+                {
+                    LastLocalMouseTicks = Stopwatch.GetTimestamp();
+                    if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
+                    if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
+                }
                 if (msg is Native.WM_LBUTTONDOWN or Native.WM_RBUTTONDOWN or Native.WM_MBUTTONDOWN or Native.WM_XBUTTONDOWN)
                     LocalActivity?.Invoke(new Point(info.pt.X, info.pt.Y));
             }
@@ -287,7 +315,7 @@ public sealed class InputCapture : IDisposable
         if (nCode < 0) return Native.CallNextHookEx(_keyHook, nCode, wParam, lParam);
         var info = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
         bool up = (info.flags & Native.LLKHF_UP) != 0;
-        bool ext = (info.flags & Native.LLKHF_EXTENDED) != 0;
+        bool ext = Native.TrackedExt(info.vkCode, (info.flags & Native.LLKHF_EXTENDED) != 0);   // Shift: see TrackedExt
         // The left Ctrl as the KEYBOARD holds it, in every mode: only a physical press counts for our hotkeys.
         if (info.vkCode == Native.VK_LCONTROL && (info.flags & Native.LLKHF_INJECTED) == 0) _physLCtrl = !up;
         if ((info.flags & Native.LLKHF_INJECTED) == 0)
@@ -313,7 +341,10 @@ public sealed class InputCapture : IDisposable
                 if (BeingControlled && TakeBackArmed && !KeyboardFollowsCursor) LocalInputWhileControlled?.Invoke();
                 // A modifier alone is not typing: the Ctrl and Alt of Ctrl+Alt+J, pressed to jump over to the other
                 // PC, revealed the mirrored window that still held the focus here (2026-10-05).
-                if (!Native.IsModifierVk(info.vkCode)) LocalActivity?.Invoke(null);
+                // Nor is a key that goes to the other PC (keyboard follows the cursor): it never reaches this PC, so
+                // nobody here typed into the hidden mirrored window. Counting it showed Excel on LU again at the
+                // first key typed for Edge on RS while Excel was mirrored there (2026-12-04).
+                if (!Native.IsModifierVk(info.vkCode) && !_forwardKeys) LocalActivity?.Invoke(null);
             }
             var tk = ((ushort)info.vkCode, (ushort)info.scanCode, ext);
             lock (_modeGate)

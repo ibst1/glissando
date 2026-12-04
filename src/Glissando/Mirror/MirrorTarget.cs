@@ -185,6 +185,7 @@ internal sealed class MirrorTarget
     {
         if (!IsWindow(_hwnd)) return;
         if (!up) Raise();
+        ext = Native.TrackedExt(vk, ext);
         var key = (vk, scan, ext);
         if (up) _keysDown.Remove(key); else _keysDown.Add(key);
         // The injector's rule: an injected held modifier sticks only to the very next key, so re-assert every
