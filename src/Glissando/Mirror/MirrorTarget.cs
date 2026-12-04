@@ -93,9 +93,32 @@ internal sealed class MirrorTarget
     /// <summary>The viewer resized the mirror's window: give the source window that size (the visible frame,
     /// which is what the mirror shows), keeping its position. A maximized window is restored first, without
     /// activating it, since a maximized window cannot be sized.</summary>
+    // The window's size before the viewer first resized it, and whether it was maximized: given back when the
+    // mirror stops. A window mirrored LU -> RS took the size of RS's screen and kept it back on LU (2026-12-04).
+    private Size? _sizeBefore;
+    private bool _zoomedBefore;
+
+    /// <summary>Give the window back the size (and maximized state) it had before the viewer resized it.</summary>
+    public void RestoreSize()
+    {
+        lock (_gate)
+        {
+            if (_sizeBefore is not Size s || !IsWindow(_hwnd)) return;
+            _sizeBefore = null;
+            if (_zoomedBefore) { ShowWindow(_hwnd, SW_MAXIMIZE); Log.Info("mirror: source window maximized again, as before the mirror"); return; }
+            SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, s.Width, s.Height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            Log.Info($"mirror: source window back to its own size {s.Width}x{s.Height}");
+        }
+    }
+
     private void Resize(int w, int h)
     {
         if (!IsWindow(_hwnd) || w < 50 || h < 50) return;
+        if (_sizeBefore == null && GetWindowRect(_hwnd, out var first))
+        {
+            _zoomedBefore = IsZoomed(_hwnd);
+            _sizeBefore = new Size(first.Right - first.Left, first.Bottom - first.Top);
+        }
         if (IsZoomed(_hwnd)) ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
         if (!GetWindowRect(_hwnd, out var r)) return;
         int extraW = 0, extraH = 0;
@@ -124,6 +147,37 @@ internal sealed class MirrorTarget
         });
     }
 
+    /// <summary>A window carried back from the other PC: put it with its title bar under the pointer, in front,
+    /// so the drag goes on with it (the left button, held or pressed right after, grabs the title bar).</summary>
+    internal static void PlaceUnderCursor(IntPtr hwnd)
+    {
+        if (!IsWindow(hwnd) || !GetWindowRect(hwnd, out var r) || !Native.GetCursorPos(out var c)) return;
+        if (IsIconic(hwnd) || IsZoomed(hwnd)) { ShowWindow(hwnd, SW_RESTORE); GetWindowRect(hwnd, out r); }
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        // Into the visible frame's caption, clear of the min/max/close buttons on the right.
+        var vb = WindowCapture.VisibleBounds(hwnd);
+        int inset = vb.IsEmpty ? 8 : vb.Left - r.Left;
+        int x = c.X - inset - Math.Min(160, w / 3), y = c.Y - (vb.IsEmpty ? 0 : vb.Top - r.Top) - 12;
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        ForceForeground(hwnd);
+    }
+
+    /// <summary>Pull a window that is mostly off every screen (left where a drag over the edge took it) back so
+    /// at least its caption shows.</summary>
+    internal static void EnsureOnScreen(IntPtr hwnd)
+    {
+        if (!IsWindow(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, out var r)) return;
+        var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+        var wa = Screen.FromRectangle(rect).WorkingArea;
+        int x = Math.Clamp(r.Left, wa.Left - rect.Width + 160, wa.Right - 160);
+        int y = Math.Clamp(r.Top, wa.Top, wa.Bottom - 80);
+        if (x == r.Left && y == r.Top) return;
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Log.Info($"mirror: window {hwnd:X} was mostly off the screen; moved back to ({x},{y})");
+    }
+
+    private const uint SWP_NOSIZE = 0x1;
+    private const int SW_MAXIMIZE = 3;
     private const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
     private const uint SMTO_ABORTIFHUNG = 0x2;
     [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeoutMs, out IntPtr result);

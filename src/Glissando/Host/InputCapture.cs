@@ -15,14 +15,39 @@ public sealed class InputCapture : IDisposable
 {
     public event Action<Frame>? Output;
     public event Action? EnteredRemote;
+    /// <summary>A button pressed here before crossing was released while the cursor is on the other PC (the
+    /// end of a window dragged over the edge). Raised on the hook thread.</summary>
+    public event Action<byte>? HeldButtonReleasedWhileRemote;
+    /// <summary>This PC's own left button went up while the cursor is here. Raised on the hook thread.</summary>
+    public event Action? LocalLeftButtonUp;
+
+    /// <summary>This PC's own left button is physically held, wherever its presses went.</summary>
+    public volatile bool PhysicalLeftDown;
+    // A button pressed here before crossing that now also drives the other PC (a window carried back home):
+    // its release goes to both.
+    private readonly HashSet<byte> _sharedButtons = [];
+
+    /// <summary>The left button held since before the crossing goes on as held on the other PC too, so the window
+    /// dragged home there keeps being dragged; its release reaches both PCs.</summary>
+    public void TransferHeldButton(byte b)
+    {
+        lock (_modeGate)
+        {
+            if (!Remote || !_localButtonsDown.Contains(b)) return;
+            _localButtonsDown.Remove(b);
+            _sharedButtons.Add(b);
+            _buttonsDown.Add(b);
+            Output?.Invoke(Frame.MouseButton(b, true));
+        }
+    }
     public event Action? LeftRemote;
 
-    /// <summary>Ctrl+Alt+L was pressed: the user wants to toggle "keep the cursor on this PC".</summary>
+    /// <summary>Win+Alt+K was pressed: the user wants to toggle "keep the cursor on this PC".</summary>
     public event Action? LockToggleRequested;
 
     /// <summary>Ctrl+Alt+J was pressed while local: the user wants to jump to the other PC without crossing an edge.</summary>
     public event Action? JumpRequested;
-    /// <summary>Ctrl+Alt+M: mirror the active window, or stop mirroring it. Raised on the hook thread.</summary>
+    /// <summary>Win+Alt+M: mirror the active window, or stop mirroring it. Raised on the hook thread.</summary>
     public event Action? MirrorToggleRequested;
 
     /// <summary>The user touched this PC's own mouse/keyboard while it was being controlled: take control back.</summary>
@@ -231,6 +256,11 @@ public sealed class InputCapture : IDisposable
         if (nCode < 0) return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         int msg = (int)wParam;
         var info = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
+        if ((info.flags & Native.LLMHF_INJECTED) == 0)
+        {
+            if (msg == Native.WM_LBUTTONDOWN) PhysicalLeftDown = true;
+            else if (msg == Native.WM_LBUTTONUP) PhysicalLeftDown = false;
+        }
         if (KeyLog && msg is Native.WM_MOUSEWHEEL or Native.WM_MOUSEHWHEEL)
             Log.Info($"hook wheel msg=0x{msg:X} delta={unchecked((short)(info.mouseData >> 16))} flags=0x{info.flags:X} extra=0x{info.dwExtraInfo.ToInt64():X} remote={Remote}");
 
@@ -256,15 +286,23 @@ public sealed class InputCapture : IDisposable
             }
             if (ButtonOf(msg, info.mouseData) is (byte b, bool down))
                 lock (_modeGate) { if (down) _localButtonsDown.Add(b); else _localButtonsDown.Remove(b); }
+            if (msg == Native.WM_LBUTTONUP && (info.flags & Native.LLMHF_INJECTED) == 0) LocalLeftButtonUp?.Invoke();
             return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         }
 
         // The release of a button pressed here before crossing belongs here too (see _localButtonsDown).
         if (ButtonOf(msg, info.mouseData) is (byte lb, false))
             lock (_modeGate)
-                if (_localButtonsDown.Remove(lb))
+                if (_sharedButtons.Remove(lb))
+                {
+                    _buttonsDown.Remove(lb);
+                    Output?.Invoke(Frame.MouseButton(lb, false));
+                    return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+                }
+                else if (_localButtonsDown.Remove(lb))
                 {
                     Log.Info($"button {lb} was pressed before crossing: its release stays on this PC");
+                    HeldButtonReleasedWhileRemote?.Invoke(lb);
                     return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
                 }
 
@@ -329,13 +367,25 @@ public sealed class InputCapture : IDisposable
             // right Ctrl, so a key-remapper that turns CapsLock into RIGHT Ctrl (Sostenuto does) cannot trip these
             // -- otherwise its CapsLock+Alt+J reads as Ctrl+Alt+J and jumps (see LCtrlDown).
             // While the keys are going to the other PC, a held Ctrl or Alt was swallowed and sent there, so
-            // Windows here does not know it is down; ask the typed-keys set too, or Ctrl+Alt+L -- the very way
+            // Windows here does not know it is down; ask the typed-keys set too, or the lock hotkey -- the very way
             // to bring the keyboard home -- can never fire (2026-09-29).
-            if (!up && info.vkCode is Native.VK_L or Native.VK_J or Native.VK_M && LocalHotkeyModifiers())
+            if (!up && info.vkCode == Native.VK_J && LocalHotkeyModifiers())
             {
-                if (info.vkCode == Native.VK_L) LockToggleRequested?.Invoke();
-                else if (info.vkCode == Native.VK_J) JumpRequested?.Invoke();
-                else MirrorToggleRequested?.Invoke();
+                JumpRequested?.Invoke();
+                return 1;
+            }
+            // Win+Alt+M mirrors, Win+Alt+K locks the cursor here (Win+Alt+L cannot be had: Windows locks the PC
+            // at Win+L before any hook sees the L).
+            if (!up && info.vkCode is Native.VK_M or Native.VK_K && WinAltHeld())
+            {
+                // The Win and Alt keys still go up after this; without a key in between Windows would open the
+                // Start menu, or the program in front its menu bar.
+                bool forward;
+                lock (_modeGate) forward = _forwardKeys;
+                if (forward) { Output?.Invoke(Frame.TypedKey(0xE8, 0, false, false)); Output?.Invoke(Frame.TypedKey(0xE8, 0, true, false)); }
+                // Not on this hook thread: SendInput waits for the hooks, this one among them.
+                else Task.Run(() => Native.Send(Native.Keyboard(0xE8, 0, 0), Native.Keyboard(0xE8, 0, Native.KEYEVENTF_KEYUP)));
+                if (info.vkCode == Native.VK_K) LockToggleRequested?.Invoke(); else MirrorToggleRequested?.Invoke();
                 return 1;
             }
             if (!up && (info.flags & Native.LLKHF_INJECTED) == 0)
@@ -383,16 +433,22 @@ public sealed class InputCapture : IDisposable
             LeaveRemote(null);
             return 1;
         }
-        if (!up && info.vkCode == Native.VK_L && LCtrlDown() && AltDown())
+        if (!up && info.vkCode == Native.VK_K && WinAltHeld())
         {
             Log.Info("lock hotkey while remote: leaving remote and locking");
+            // The Win and Alt downs went to the other PC; a dummy key keeps its Start menu and menu bar shut.
+            Output?.Invoke(Frame.Key(0xE8, 0, false, false));
+            Output?.Invoke(Frame.Key(0xE8, 0, true, false));
             LeaveRemote(null);
             LockToggleRequested?.Invoke();
             return 1;
         }
-        if (!up && info.vkCode == Native.VK_M && LCtrlDown() && AltDown())
+        if (!up && info.vkCode == Native.VK_M && WinAltHeld())
         {
             // Controlling the other PC: its active window is the one meant; the session asks it to mirror that.
+            // The Win and Alt downs went there; a dummy key keeps its Start menu and menu bar shut when they go up.
+            Output?.Invoke(Frame.Key(0xE8, 0, false, false));
+            Output?.Invoke(Frame.Key(0xE8, 0, true, false));
             MirrorToggleRequested?.Invoke();
             return 1;
         }
@@ -455,6 +511,20 @@ public sealed class InputCapture : IDisposable
     }
 
     private bool LCtrlDown() => _physLCtrl && !RCtrlHeld();
+
+    /// <summary>Win and Alt held, here or in the keys going to the other PC.</summary>
+    private bool WinAltHeld()
+    {
+        bool win = Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
+        bool alt = Native.IsDown(Native.VK_MENU);
+        lock (_modeGate)
+        {
+            var all = _keysDown.Concat(_typedKeysDown).ToArray();
+            win |= all.Any(k => k.vk is Native.VK_LWIN or Native.VK_RWIN);
+            alt |= all.Any(k => k.vk is Native.VK_MENU or Native.VK_LMENU or Native.VK_RMENU);
+        }
+        return win && alt;
+    }
     private bool AltDown() { lock (_modeGate) return _keysDown.Any(k => k.vk is Native.VK_LMENU or Native.VK_RMENU); }
 
     /// <summary>Left Ctrl (physically) and Alt held, as Windows sees it here or as the keys forwarded to the
@@ -570,6 +640,7 @@ public sealed class InputCapture : IDisposable
         foreach (var b in _buttonsDown.ToArray()) Output?.Invoke(Frame.MouseButton(b, false));
         _keysDown.Clear();
         _buttonsDown.Clear();
+        _sharedButtons.Clear();   // released on the other PC just above; here Windows holds it and lets it go itself
         Output?.Invoke(Frame.Leave());
 
         // Land a few pixels inside the edge so the cursor does not cross straight back.

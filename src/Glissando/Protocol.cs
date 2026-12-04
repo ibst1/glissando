@@ -45,7 +45,9 @@ public enum FrameType : byte
     PrintCheck = 34,     // the sender asks what is still missing
     PrintStatus = 35,    // the printer answers: missing ranges, printing, printed or failed
     Printers = 36,       // this PC's printers, in chunks, sent when the link is authenticated
-    MirrorHotkey = 37,   // empty: Ctrl+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
+    MirrorCarry = 38,    // id(1) on(1): a window dragged over the edge: the viewer's window follows the pointer until on=0
+    MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
+    MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
 }
 
 public readonly record struct Frame(FrameType Type, byte[] Payload)
@@ -302,6 +304,8 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
     public static Frame MirrorEnd(byte id) => new(FrameType.MirrorEnd, [id]);
 
     public static Frame MirrorStop(byte id) => new(FrameType.MirrorStop, [id]);
+    public static Frame MirrorDropped(byte id, bool home) => new(FrameType.MirrorDropped, [id, (byte)(home ? 1 : 0)]);
+    public static Frame MirrorCarry(byte id, bool on) => new(FrameType.MirrorCarry, [id, (byte)(on ? 1 : 0)]);
 
     public static Frame MirrorResize(byte id, int w, int h)
     {

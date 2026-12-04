@@ -34,7 +34,7 @@ makes the mouse rubbery.
    authenticated. Push the cursor against the shared edge to cross over, and
    against the same edge on the other PC to come back. **Ctrl+Alt+Esc** on
    the PC whose keyboard you are typing on always returns control locally.
-   **Ctrl+Alt+L** (or the tray menu) locks the cursor to the PC you are on,
+   **Win+Alt+K** (or the tray menu) locks the cursor to the PC you are on,
    for games, presentations or anything that lives against the shared edge;
    press it again to unlock. **Ctrl+Alt+J** jumps to the middle of the other
    PC's first screen without dragging to an edge, and back again. All three
@@ -62,7 +62,7 @@ the other PC's mouse has visited and gone home, keys typed there go to the
 other PC; they type locally while that cursor is over on the keyboard's PC,
 and from the moment the keyboard's PC's own mouse moves, until the other
 mouse visits again. A key no longer takes the machine back while the other
-cursor is here (the PC's own mouse still does). **Ctrl+Alt+L** keeps the
+cursor is here (the PC's own mouse still does). **Win+Alt+K** keeps the
 keyboard local until pressed again.
 
 The placement only needs to be set on one PC; the other adopts it (mirrored)

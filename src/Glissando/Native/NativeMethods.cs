@@ -18,12 +18,12 @@ internal static class Native
     public const uint LLMHF_INJECTED = 0x01;
 
     public const int VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1, VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3, VK_LMENU = 0xA4, VK_RMENU = 0xA5,
-        VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_ESCAPE = 0x1B, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_L = 0x4C;
+        VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_ESCAPE = 0x1B, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_L = 0x4C, VK_K = 0x4B;
 
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);
 
-    public const int VK_J = 0x4A, VK_M = 0x4D;
+    public const int VK_J = 0x4A, VK_M = 0x4D, VK_SHIFT = 0x10, VK_LBUTTON = 0x01;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }

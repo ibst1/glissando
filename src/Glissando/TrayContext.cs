@@ -83,9 +83,9 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _iconError = TrayIcons.Make(Color.FromArgb(229, 57, 53));
 
         _status = new ToolStripMenuItem("Starting") { Enabled = false };
-        _lockItem = new ToolStripMenuItem("Lock cursor to this PC") { ShortcutKeyDisplayString = "Ctrl+Alt+L", CheckOnClick = true };
+        _lockItem = new ToolStripMenuItem("Lock cursor to this PC") { ShortcutKeyDisplayString = "Win+Alt+K", CheckOnClick = true };
         _lockItem.Click += (_, _) => _session?.SetLocked(_lockItem.Checked);
-        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Ctrl+Alt+M" };
+        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Win+Alt+M" };
         _mirrorItem.Click += (_, _) => StartMirror();
         // Every open window, ticked if mirrored: tick several in one go. The list stays open while ticking.
         _mirrorListItem = new ToolStripMenuItem("Mirror windows");
@@ -112,6 +112,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add("Open log", null, (_, _) => OpenPath(Log.FilePath));
         menu.Items.Add("Copy diagnostics", null, (_, _) => CopyDiagnostics());
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Restart", null, (_, _) => Exit(restart: true));
         menu.Items.Add("Exit", null, (_, _) => Exit());
         // Track the last real application window that was in front, so "Mirror the active window" targets what
         // the user was actually using -- reading the foreground when the tray menu opens grabs the wrong (tiny
@@ -143,7 +144,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         // to exit or to show the settings, which is how the instance is reached when the icon is missing.
         _trayCheck.Tick += (_, _) => CheckTrayIcon();
         StartTrayCheck();
-        InstanceSignals.Listen(onExit: () => _window.BeginInvoke(Exit), onSetup: () => _window.BeginInvoke(OpenSettings));
+        InstanceSignals.Listen(onExit: () => _window.BeginInvoke(() => Exit()), onSetup: () => _window.BeginInvoke(OpenSettings));
         // A passphrase from before the strong generator still works, but a recording of the radio traffic is
         // enough to guess it (see Passphrases). The settings dialog says so; a balloon at every start was a nag.
         if (!Passphrases.IsStrong(settings.Passphrase))
@@ -175,6 +176,23 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.SettingsChanged += () => _window.BeginInvoke(() => _openForm?.Reload(_settings, _session.PeerName));
         _session.IdentifyRequested += () => _window.BeginInvoke(() => IdentifyOverlay.ShowAll(otherPc: true));
         _session.MirrorHotkey += () => _window.BeginInvoke(ToggleActiveMirror);
+        // A viewer dragged over the edge to the PC it mirrors: the mirror ends, the original shows there again.
+        _session.OwnWindowDraggedOut += (h, endsHere) => _window.BeginInvoke(() =>
+        {
+            Mirror.MirrorReceiver? rx;
+            lock (_mirrorRx) rx = _mirrorRx.Values.FirstOrDefault(r => r.WindowHandle == h);
+            if (rx == null) return;
+            Log.Info($"mirror of \"{rx.Title}\" dragged back to the PC it comes from: it goes on there under the pointer");
+            rx.CloseCarriedHome();
+            _session.CarryHome(rx.Id, endsHere);
+        });
+        // A drag carried over from the other PC ends where this PC's own mouse lets go.
+        _capture.LocalLeftButtonUp += () => _window.BeginInvoke(() =>
+        {
+            Mirror.MirrorReceiver[] all;
+            lock (_mirrorRx) all = [.. _mirrorRx.Values];
+            foreach (var rx in all) rx.SetCarry(false);
+        });
         // Incoming window-mirroring frames arrive on the receive threads; the receiver reassembles and decodes
         // there and asks for the UI thread only to paint.
         _session.MirrorReceived += OnMirrorFrame;
@@ -310,7 +328,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         }
     }
 
-    /// <summary>Ctrl+Alt+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
+    /// <summary>Win+Alt+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
     /// mirror shown here from the other PC; otherwise start mirroring it.</summary>
     private void ToggleActiveMirror()
     {
@@ -322,7 +340,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         TrackForeground();
         if (_lastRealWindow != fg)
         {
-            _tray.ShowBalloonTip(3000, "Glissando", "Ctrl+Alt+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
+            _tray.ShowBalloonTip(3000, "Glissando", "Win+Alt+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
             return;
         }
         StartMirror();
@@ -704,11 +722,13 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
     private bool _exiting;
 
-    private void Exit()
+    /// <param name="restart">Start the exe again once this one has let go: a newer build that Unisono has put in
+    /// place (the running exe is replaced on its next start) then takes over, without a trip to the Start menu.</param>
+    private void Exit(bool restart = false)
     {
         if (_exiting) return;
         _exiting = true;
-        Log.Info("exiting");
+        Log.Info(restart ? "restarting" : "exiting");
         try
         {
             Microsoft.Win32.SystemEvents.PowerModeChanged -= _powerHandler;
@@ -730,6 +750,12 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             _tray.Dispose();
         }
         catch (Exception ex) { Log.Warn("exit cleanup: " + ex.Message); }
+        if (restart)
+        {
+            // The new instance waits up to 5 s for this one's single-instance mutex, which goes with this process.
+            try { Process.Start(new ProcessStartInfo(Environment.ProcessPath ?? Application.ExecutablePath) { UseShellExecute = false }); }
+            catch (Exception ex) { Log.Warn("restart: " + ex.Message); }
+        }
         ExitThread();
         // Guarantee the process actually terminates and releases the exe, even if some background or
         // WinRT thread would otherwise keep it alive (which once left it running with no tray icon).

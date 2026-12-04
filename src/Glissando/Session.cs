@@ -35,7 +35,7 @@ public sealed class Session : IDisposable
     /// <summary>The other PC asked to see this PC's screen numbers (Identify on its Screens tab). Raised on the
     /// receive thread.</summary>
     public event Action? IdentifyRequested;
-    /// <summary>Ctrl+Alt+M meant for this PC (pressed here, or on the other PC with its keyboard typing here):
+    /// <summary>Win+Alt+M meant for this PC (pressed here, or on the other PC with its keyboard typing here):
     /// mirror this PC's active window, or stop. Raised on the hook or a receive thread.</summary>
     public event Action? MirrorHotkey;
 
@@ -66,7 +66,7 @@ public sealed class Session : IDisposable
     public bool Controlling => _capture.Remote;
     public bool Controlled => _injector.Active;
 
-    /// <summary>User asked to keep the cursor on this PC (Ctrl+Alt+L or the tray menu). Not persisted.</summary>
+    /// <summary>User asked to keep the cursor on this PC (Win+Alt+K or the tray menu). Not persisted.</summary>
     public bool Locked { get; private set; }
 
     /// <summary>Latest measured round trip to the peer in milliseconds, 0 until a pong has arrived.</summary>
@@ -135,6 +135,56 @@ public sealed class Session : IDisposable
     /// <summary>Raised on the receive thread with each incoming window-mirroring frame; the tray marshals it to
     /// the UI thread and into a MirrorReceiver.</summary>
     public event Action<Frame>? MirrorReceived;
+
+    /// <summary>One of this program's own windows (a viewer of the other PC's window) was dragged over the edge
+    /// to the PC it mirrors: the tray closes that mirror, so the original shows there again.</summary>
+    public event Action<IntPtr, bool>? OwnWindowDraggedOut;   // the viewer, and whether this PC's own mouse carries it
+
+    private volatile byte _carryId;   // the mirror whose viewer follows the pointer on the other PC, 0 if none
+
+    /// <summary>A window was dragged over the edge to the other PC: mirror it there (hidden here), its viewer
+    /// following the pointer until the drag ends. Windows cannot move a window between computers; this is how
+    /// it looks as if they could.</summary>
+    private void CarryOut(IntPtr hwnd, bool endsHere)
+    {
+        if (!Authenticated || hwnd == IntPtr.Zero) return;
+        if (Mirror.WindowCapture.ProcessId(hwnd) == (uint)Environment.ProcessId) { OwnWindowDraggedOut?.Invoke(hwnd, endsHere); return; }
+        if (!IsMirroring(hwnd) && !StartMirror(hwnd)) return;
+        Mirror.MirrorSender? m;
+        lock (_mirrorGate) m = _mirrors.Values.FirstOrDefault(x => x.Hwnd == hwnd);
+        if (m == null) return;
+        Log.Info($"mirror #{m.Id}: \"{m.Title}\" dragged over the edge; its viewer follows the pointer on {PeerName}");
+        if (endsHere) _carryId = m.Id;   // the drop happens on this PC's mouse: we say when (see HeldButtonReleasedWhileRemote)
+        m.PauseForCarry(true);
+        Send(Frame.MirrorCarry(m.Id, true));
+    }
+
+    /// <summary>A viewer here, carried back over the edge to the PC it mirrors: that PC gets the window back under
+    /// its pointer; with this PC's own mouse doing the drag, its held button goes along so the drag goes on.</summary>
+    public void CarryHome(byte id, bool endsHere)
+    {
+        Send(Frame.MirrorDropped(id, home: true));
+        if (endsHere) _capture.TransferHeldButton(1);
+    }
+
+    /// <summary>The viewer on the other PC was dropped (home = false) or dragged back here (home = true).</summary>
+    private void OnMirrorDropped(byte id, bool home)
+    {
+        Mirror.MirrorSender? m;
+        lock (_mirrorGate) _mirrors.TryGetValue(id, out m);
+        if (m == null) return;
+        m.PauseForCarry(false);
+        if (!home) return;
+        Log.Info($"mirror #{m.Id}: \"{m.Title}\" dragged back to this PC; the window takes the pointer again");
+        var h = m.Hwnd;
+        StopMirror(h);
+        Mirror.MirrorTarget.PlaceUnderCursor(h);
+        // Dragged home with this PC's own mouse (it was controlling the other PC): its button is still held, but
+        // Windows here never saw it go down. Press it for Windows now, on the title bar under the pointer; the
+        // real release then ends the drag.
+        if (_capture.PhysicalLeftDown && !Native.IsDown(Native.VK_LBUTTON))
+            Native.Send(Native.Mouse(Native.MOUSEEVENTF_LEFTDOWN));
+    }
 
     /// <summary>True while this PC is mirroring at least one of its windows to the other PC.</summary>
     public bool Mirroring { get { lock (_mirrorGate) return _mirrors.Count > 0; } }
@@ -701,8 +751,25 @@ public sealed class Session : IDisposable
             StateChanged?.Invoke();
             // Off this thread: reading the clipboard waits for the UI thread, and this may be the input-hook thread.
             if (_s.SyncClipboard) Task.Run(SendClipboard);
+            // Crossed while dragging a window by its title bar: the window goes along, as a mirror.
+            var dragged = Mirror.WindowCapture.DraggedWindow();
+            if (dragged != IntPtr.Zero) Task.Run(() => CarryOut(dragged, endsHere: true));
         };
-        _capture.LeftRemote += () => { CursorHider.Restore(); StateChanged?.Invoke(); };
+        _capture.HeldButtonReleasedWhileRemote += b =>
+        {
+            byte id = _carryId;
+            if (b != 1 || id == 0) return;
+            _carryId = 0;
+            Send(Frame.MirrorCarry(id, false));
+        };
+        _capture.LeftRemote += () =>
+        {
+            CursorHider.Restore();
+            StateChanged?.Invoke();
+            // Came back before letting go: the viewer over there stops following.
+            byte id = _carryId;
+            if (id != 0) { _carryId = 0; Send(Frame.MirrorCarry(id, false)); }
+        };
         _capture.LockToggleRequested += () => SetLocked(!Locked);
         _capture.JumpRequested += Jump;
         // The keys go where the keyboard types: to the other PC while it follows the cursor there or while we
@@ -711,7 +778,7 @@ public sealed class Session : IDisposable
         {
             if (Authenticated && (_capture.ForwardKeys || _capture.Remote))
             {
-                Log.Info("mirror hotkey: asking the other PC to mirror its active window");
+                Log.Info("mirror hotkey (Win+Alt+M): asking the other PC to mirror its active window");
                 Send(new Frame(FrameType.MirrorHotkey, []));
             }
             else MirrorHotkey?.Invoke();
@@ -774,6 +841,9 @@ public sealed class Session : IDisposable
                 Send(new Frame(FrameType.Detached, []));
             });
         };
+        // The other PC drives this one and drags one of our windows over the edge back to itself. Its own
+        // mouse ends that drag there, so its viewer stops following by itself (see LocalLeftButtonUp).
+        _injector.LeavingWithDrag += h => Task.Run(() => CarryOut(h, endsHere: false));
         _injector.ReturnEdgeHit += back =>
         {
             Send(Frame.ReturnEdge(back));
@@ -1026,6 +1096,10 @@ public sealed class Session : IDisposable
                 if (Authenticated) IdentifyRequested?.Invoke();
                 break;
 
+            case FrameType.MirrorDropped:
+                if (Authenticated && f.Payload.Length >= 2) OnMirrorDropped(f.Payload[0], f.Payload[1] != 0);
+                break;
+
             case FrameType.MirrorHotkey:
                 if (Authenticated) { Log.Info($"mirror hotkey from {PeerName}"); MirrorHotkey?.Invoke(); }
                 break;
@@ -1142,6 +1216,7 @@ public sealed class Session : IDisposable
             case FrameType.MirrorBegin:
             case FrameType.MirrorChunk:
             case FrameType.MirrorEnd:
+            case FrameType.MirrorCarry:
                 if (Authenticated) MirrorReceived?.Invoke(f);
                 break;
 
@@ -1285,7 +1360,7 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey;
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorDropped;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>
     private void Send(Frame f)
@@ -1791,7 +1866,7 @@ public sealed class Session : IDisposable
             if (Controlled) return $"{peer} is controlling this PC{rtt}";
             if (LocalLocked) return $"This session is locked{rtt}";
             if (PeerLocked) return $"{peer} is locked; unlock it with its own keyboard{rtt}";
-            if (Locked) return $"Cursor locked to this PC (Ctrl+Alt+L unlocks){rtt}";
+            if (Locked) return $"Cursor locked to this PC (Win+Alt+K unlocks){rtt}";
             if (_capture.ForwardKeys) return $"Linked to {peer}{rtt}; this keyboard types on {PeerName}";
             return _s.CaptureEnabled
                 ? $"Ready, linked to {peer}{rtt}"

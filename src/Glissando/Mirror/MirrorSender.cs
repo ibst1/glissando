@@ -89,6 +89,11 @@ internal sealed class MirrorSender
     /// <summary>The viewer interacting with the mirror: apply it to the source window.</summary>
     public void Input(Frame f) => _target.Apply(f);
 
+    private long _pausedUntil;
+    /// <summary>While its viewer is carried across (dragged over the edge), the picture does not change and the
+    /// link is needed for the drag: send no tiles until the drop, 30 s at most.</summary>
+    public void PauseForCarry(bool on) => Interlocked.Exchange(ref _pausedUntil, on ? Environment.TickCount64 + 30_000 : 0);
+
     /// <summary>True while the source window is invisible on this PC (see WindowHider).</summary>
     public bool Hidden => WindowHider.IsHidden(_hwnd);
 
@@ -122,7 +127,9 @@ internal sealed class MirrorSender
     {
         _cts?.Cancel();
         _target.ReleaseAll();
+        _target.RestoreSize();
         WindowHider.Unhide(_hwnd);
+        MirrorTarget.EnsureOnScreen(_hwnd);
         // Three copies, like MirrorBegin: a lone MirrorEnd is a best-effort frame, and on the slow direction it
         // got lost often enough that the viewer's window stayed open showing a stale picture, which read as
         // "the mirror cannot be turned off" (2026-09-12). The receiver's End is idempotent.
@@ -156,6 +163,10 @@ internal sealed class MirrorSender
 
         while (!ct.IsCancellationRequested)
         {
+            // Paused only once the viewer has a whole first picture: before it the viewer does not even exist on
+            // the other PC (MirrorBegin opens it), so a mirror started by a drag over the edge showed nothing during
+            // the drag and a black window long after it (2026-12-04).
+            if (prev != null && Environment.TickCount64 < Interlocked.Read(ref _pausedUntil)) { Thread.Sleep(30); continue; }
             int t0 = Environment.TickCount;
             bool udp = _udpUp();
             bool cable = udp && _cableUp();
