@@ -42,7 +42,7 @@ public sealed class InputCapture : IDisposable
     }
     public event Action? LeftRemote;
 
-    /// <summary>Ctrl+Alt+L was pressed: the user wants to toggle "keep the cursor on this PC".</summary>
+    /// <summary>Win+Alt+K was pressed: the user wants to toggle "keep the cursor on this PC".</summary>
     public event Action? LockToggleRequested;
 
     /// <summary>Ctrl+Alt+J was pressed while local: the user wants to jump to the other PC without crossing an edge.</summary>
@@ -367,23 +367,25 @@ public sealed class InputCapture : IDisposable
             // right Ctrl, so a key-remapper that turns CapsLock into RIGHT Ctrl (Sostenuto does) cannot trip these
             // -- otherwise its CapsLock+Alt+J reads as Ctrl+Alt+J and jumps (see LCtrlDown).
             // While the keys are going to the other PC, a held Ctrl or Alt was swallowed and sent there, so
-            // Windows here does not know it is down; ask the typed-keys set too, or Ctrl+Alt+L -- the very way
+            // Windows here does not know it is down; ask the typed-keys set too, or the lock hotkey -- the very way
             // to bring the keyboard home -- can never fire (2026-09-29).
-            if (!up && info.vkCode is Native.VK_L or Native.VK_J && LocalHotkeyModifiers())
+            if (!up && info.vkCode == Native.VK_J && LocalHotkeyModifiers())
             {
-                if (info.vkCode == Native.VK_L) LockToggleRequested?.Invoke(); else JumpRequested?.Invoke();
+                JumpRequested?.Invoke();
                 return 1;
             }
-            if (!up && info.vkCode == Native.VK_M && WinAltHeld())
+            // Win+Alt+M mirrors, Win+Alt+K locks the cursor here (Win+Alt+L cannot be had: Windows locks the PC
+            // at Win+L before any hook sees the L).
+            if (!up && info.vkCode is Native.VK_M or Native.VK_K && WinAltHeld())
             {
-                // Win+Alt+M. The Win and Alt keys still go up after this; without a key in between Windows would
-                // open the Start menu, or the program in front its menu bar.
+                // The Win and Alt keys still go up after this; without a key in between Windows would open the
+                // Start menu, or the program in front its menu bar.
                 bool forward;
                 lock (_modeGate) forward = _forwardKeys;
                 if (forward) { Output?.Invoke(Frame.TypedKey(0xE8, 0, false, false)); Output?.Invoke(Frame.TypedKey(0xE8, 0, true, false)); }
                 // Not on this hook thread: SendInput waits for the hooks, this one among them.
                 else Task.Run(() => Native.Send(Native.Keyboard(0xE8, 0, 0), Native.Keyboard(0xE8, 0, Native.KEYEVENTF_KEYUP)));
-                MirrorToggleRequested?.Invoke();
+                if (info.vkCode == Native.VK_K) LockToggleRequested?.Invoke(); else MirrorToggleRequested?.Invoke();
                 return 1;
             }
             if (!up && (info.flags & Native.LLKHF_INJECTED) == 0)
@@ -431,9 +433,12 @@ public sealed class InputCapture : IDisposable
             LeaveRemote(null);
             return 1;
         }
-        if (!up && info.vkCode == Native.VK_L && LCtrlDown() && AltDown())
+        if (!up && info.vkCode == Native.VK_K && WinAltHeld())
         {
             Log.Info("lock hotkey while remote: leaving remote and locking");
+            // The Win and Alt downs went to the other PC; a dummy key keeps its Start menu and menu bar shut.
+            Output?.Invoke(Frame.Key(0xE8, 0, false, false));
+            Output?.Invoke(Frame.Key(0xE8, 0, true, false));
             LeaveRemote(null);
             LockToggleRequested?.Invoke();
             return 1;

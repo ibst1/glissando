@@ -179,6 +179,9 @@ internal sealed class MirrorReceiver
         if (_carry == on) return;
         _carry = on;
         if (_window is { IsDisposed: false } w) { if (on) w.StartCarry(); else w.EndCarry(); }
+        // Dropped before the first picture came: no window to say so, and the source waits for the drop to send
+        // pixels again. Tell it here.
+        else if (!on) Send?.Invoke(Frame.MirrorDropped(_id, home: false));
     }
 
     /// <summary>UI thread only.</summary>

@@ -66,7 +66,7 @@ public sealed class Session : IDisposable
     public bool Controlling => _capture.Remote;
     public bool Controlled => _injector.Active;
 
-    /// <summary>User asked to keep the cursor on this PC (Ctrl+Alt+L or the tray menu). Not persisted.</summary>
+    /// <summary>User asked to keep the cursor on this PC (Win+Alt+K or the tray menu). Not persisted.</summary>
     public bool Locked { get; private set; }
 
     /// <summary>Latest measured round trip to the peer in milliseconds, 0 until a pong has arrived.</summary>
@@ -1866,7 +1866,7 @@ public sealed class Session : IDisposable
             if (Controlled) return $"{peer} is controlling this PC{rtt}";
             if (LocalLocked) return $"This session is locked{rtt}";
             if (PeerLocked) return $"{peer} is locked; unlock it with its own keyboard{rtt}";
-            if (Locked) return $"Cursor locked to this PC (Ctrl+Alt+L unlocks){rtt}";
+            if (Locked) return $"Cursor locked to this PC (Win+Alt+K unlocks){rtt}";
             if (_capture.ForwardKeys) return $"Linked to {peer}{rtt}; this keyboard types on {PeerName}";
             return _s.CaptureEnabled
                 ? $"Ready, linked to {peer}{rtt}"
