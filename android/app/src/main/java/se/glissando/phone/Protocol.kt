@@ -1,0 +1,143 @@
+package se.glissando.phone
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/** Frame types shared with the Windows side (src/Glissando/Protocol.cs, FrameType). */
+object FrameType {
+    const val HELLO_ACK = 2       // peer nonce(16)
+    const val PING = 3            // timestamp(8)
+    const val MOUSE_MOVE = 4      // dx(i16) dy(i16)
+    const val MOUSE_BUTTON = 5    // button(1) down(1)
+    const val MOUSE_WHEEL = 6     // delta(i16) horizontal(1)
+    const val LEAVE = 9
+    const val PONG = 12
+    const val CONTROL_ALIVE = 15
+    const val BYE = 25
+    const val PHONE_HELLO = 40    // version(1) nonce(16) [phone: width(u16) height(u16)] name(UTF-8)
+    const val PHONE_ENTER = 41    // along(u16: 0..65535 along the edge) dir(1: the PC cursor's travel direction)
+    const val PHONE_RETURN = 42   // along(u16) dir(1: the travel direction back toward the PC)
+    const val PHONE_KEY = 43      // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) text(UTF-8)
+}
+
+/** Travel directions, as Glissando's Dir enum. */
+object Dir {
+    const val LEFT = 0
+    const val RIGHT = 1
+    const val UP = 2
+    const val DOWN = 3
+    fun opposite(d: Int) = when (d) { LEFT -> RIGHT; RIGHT -> LEFT; UP -> DOWN; else -> UP }
+}
+
+class Frame(val type: Int, val payload: ByteArray) {
+    fun encode(): ByteArray = ByteArray(1 + payload.size).also { it[0] = type.toByte(); payload.copyInto(it, 1) }
+    private fun le() = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+    fun i16(o: Int): Int = le().getShort(o).toInt()
+    fun u16(o: Int): Int = le().getShort(o).toInt() and 0xFFFF
+
+    companion object {
+        fun decode(plain: ByteArray): Frame? =
+            if (plain.isEmpty()) null else Frame(plain[0].toInt() and 0xFF, plain.copyOfRange(1, plain.size))
+
+        fun u16Bytes(v: Int) = byteArrayOf((v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte())
+    }
+}
+
+/**
+ * The passphrase as the PCs normalise it (Passphrases.Normalize): a generated Crockford code is upper-cased, its
+ * dashes and spaces dropped and regrouped by four; anything else is only trimmed.
+ */
+object Passphrases {
+    private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    private const val CHARS = 24
+
+    fun normalize(typed: String): String {
+        val t = typed.trim()
+        val c = StringBuilder()
+        for (ch in t.uppercase()) {
+            if (ch == '-' || ch == ' ' || ch == '\t') continue
+            val d = when (ch) { 'O' -> '0'; 'I', 'L' -> '1'; else -> ch }
+            if (ALPHABET.indexOf(d) < 0) return t
+            c.append(d)
+        }
+        if (c.length != CHARS) return t
+        return c.chunked(4).joinToString("-")
+    }
+}
+
+/**
+ * AES-GCM framing, byte for byte as the PCs do it (Protocol.cs, Crypto): packet = counter(8, big-endian) ||
+ * ciphertext || tag(16); nonce = direction(1) || channel(1) || 0(2) || counter(8). The PC is the BLE central
+ * (direction 1), the phone the peripheral (2), and the phone link is channel 2, so its nonces never meet the
+ * PC-to-PC link's under the same key.
+ */
+class Crypto(passphrase: String, private val channel: Byte = 2) {
+    private val key = SecretKeySpec(pbkdf2(passphrase.toByteArray(Charsets.UTF_8), "Glissando-v1".toByteArray(Charsets.US_ASCII), 200_000), "AES")
+    private var sendCounter = System.currentTimeMillis() shl 12
+    private var highest = -1L
+    private var window = 0UL
+
+    @Synchronized
+    fun seal(plain: ByteArray): ByteArray {
+        val counter = ++sendCounter
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce(DIR_SEND, counter)))
+        val out = c.doFinal(plain)
+        return ByteBuffer.allocate(8 + out.size).putLong(counter).put(out).array()
+    }
+
+    @Synchronized
+    fun open(packet: ByteArray): ByteArray? {
+        if (packet.size < 24) return null
+        val counter = ByteBuffer.wrap(packet).long
+        val behind = highest - counter
+        if (highest >= 0 && behind >= 64) return null
+        if (highest >= 0 && behind >= 0 && ((window shr behind.toInt()) and 1UL) != 0UL) return null
+        val body = try {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce(DIR_RECV, counter)))
+            c.doFinal(packet, 8, packet.size - 8)
+        } catch (e: Exception) { return null }
+        if (highest < 0 || behind < 0) {
+            val shift = if (highest < 0) 64L else -behind
+            window = if (shift >= 64) 0UL else window shl shift.toInt()
+            window = window or 1UL
+            highest = counter
+        } else window = window or (1UL shl behind.toInt())
+        return body
+    }
+
+    private fun nonce(dir: Byte, counter: Long): ByteArray {
+        val n = ByteArray(12)
+        n[0] = dir; n[1] = channel
+        ByteBuffer.wrap(n, 4, 8).putLong(counter)
+        return n
+    }
+
+    companion object {
+        private const val DIR_SEND: Byte = 2
+        private const val DIR_RECV: Byte = 1
+        private val random = SecureRandom()
+        fun nonce16(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
+
+        /** PBKDF2-HMAC-SHA256 over the passphrase's UTF-8 bytes, as .NET's Rfc2898DeriveBytes.Pbkdf2 does it. */
+        fun pbkdf2(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(password, "HmacSHA256"))
+            mac.update(salt)
+            mac.update(byteArrayOf(0, 0, 0, 1))
+            var u = mac.doFinal()
+            val t = u.copyOf()
+            for (i in 1 until iterations) {
+                u = mac.doFinal(u)
+                for (j in t.indices) t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
+            }
+            return t
+        }
+    }
+}
