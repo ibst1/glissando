@@ -1,6 +1,6 @@
-# Builds Glissando as a self-contained single-file exe and copies it to
-# %USERPROFILE%\Program\Glissando (a location unsigned exes may run from on
-# locked-down machines) and to dist\ next to this script.
+# Builds Glissando as a self-contained single-file exe and copies it next to
+# this script (the Glissando folder in Unisono's "C-program" pair, a location
+# unsigned exes may run from on locked-down machines) and to dist\.
 param(
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
@@ -13,7 +13,9 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $proj = Join-Path $root "src\Glissando\Glissando.csproj"
 $dist = Join-Path $root "dist"
-$target = Join-Path $env:USERPROFILE "Program\Glissando"
+# The script's own folder, not %USERPROFILE%\Program\Glissando: on RS the synced folder is C-program, so a
+# build there went to a folder Unisono never sees and LU stayed on the old exe (0.3.128, 2026-11-11).
+$target = $root
 
 # Prefer a user-local SDK if the machine-wide dotnet has none.
 $localDotnet = Join-Path $env:LOCALAPPDATA "dotnet\dotnet.exe"
