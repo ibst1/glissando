@@ -235,12 +235,14 @@ public sealed class InputCapture : IDisposable
             // hand control back so they can use, and re-share, this machine.
             if ((info.flags & Native.LLMHF_INJECTED) == 0)
             {
+                // A stray touch (palm on the touchpad, a nudged mouse) is not someone using this PC: it neither
+                // takes the keyboard back nor ends the other PC's control (see DeliberateLocalMouse).
                 if (DeliberateLocalMouse(msg, info.pt))
                 {
                     LastLocalMouseTicks = Stopwatch.GetTimestamp();
                     if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
+                    if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
                 }
-                if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
                 if (msg is Native.WM_LBUTTONDOWN or Native.WM_RBUTTONDOWN or Native.WM_MBUTTONDOWN or Native.WM_XBUTTONDOWN)
                     LocalActivity?.Invoke(new Point(info.pt.X, info.pt.Y));
             }
