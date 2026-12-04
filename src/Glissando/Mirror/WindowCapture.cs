@@ -40,6 +40,11 @@ internal static class WindowCapture
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
 
     public static IntPtr Foreground() => GetForegroundWindow();
+    public static string ClassName(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(128);
+        return GetClassNameW(hwnd, sb, sb.Capacity) > 0 ? sb.ToString() : "";
+    }
     public static bool Visible(IntPtr hwnd) => IsWindowVisible(hwnd);
     public static uint ProcessId(IntPtr hwnd) { GetWindowThreadProcessId(hwnd, out uint pid); return pid; }
 

@@ -104,9 +104,29 @@ internal sealed class MirrorTarget
             extraW = (r.Right - r.Left) - vb.Width;   // the invisible resize borders around the visible frame
             extraH = (r.Bottom - r.Top) - vb.Height;
         }
-        SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, w + extraW, h + extraH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        Log.Info($"mirror: source window resized to {w}x{h} for the viewer");
+        int ow = r.Right - r.Left, oh = r.Bottom - r.Top, nw = w + extraW, nh = h + extraH;
+        // A Store app (Windows Settings) lives in an ApplicationFrameHost frame that put itself back to its old
+        // size about a second after a bare SetWindowPos (2026-12-04, Settings mirrored LU -> RS). Its content
+        // takes a new size at the end of a size/move loop, so wrap the change in one, as a drag would.
+        bool frame = WindowCapture.ClassName(_hwnd) == "ApplicationFrameWindow";
+        if (frame) SendMessageTimeout(_hwnd, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 500, out _);
+        SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (frame) SendMessageTimeout(_hwnd, WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 500, out _);
+        Log.Info($"mirror: source window resized to {w}x{h} for the viewer{(frame ? " (app frame)" : "")}");
+        // Say so in the log when the window would not keep the size, rather than leaving only a later begin.
+        var hwnd = _hwnd;
+        _ = Task.Delay(2000).ContinueWith(_ =>
+        {
+            if (!IsWindow(hwnd) || !GetWindowRect(hwnd, out var now)) return;
+            int cw = now.Right - now.Left, ch = now.Bottom - now.Top;
+            if (cw == ow && ch == oh && (ow != nw || oh != nh))
+                Log.Warn($"mirror: the source window went back to {ow}x{oh} instead of {nw}x{nh}; it does not take a size from outside");
+        });
     }
+
+    private const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
+    private const uint SMTO_ABORTIFHUNG = 0x2;
+    [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeoutMs, out IntPtr result);
 
     private void Raise()
     {
