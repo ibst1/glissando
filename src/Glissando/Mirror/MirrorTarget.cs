@@ -93,9 +93,32 @@ internal sealed class MirrorTarget
     /// <summary>The viewer resized the mirror's window: give the source window that size (the visible frame,
     /// which is what the mirror shows), keeping its position. A maximized window is restored first, without
     /// activating it, since a maximized window cannot be sized.</summary>
+    // The window's size before the viewer first resized it, and whether it was maximized: given back when the
+    // mirror stops. A window mirrored LU -> RS took the size of RS's screen and kept it back on LU (2026-12-04).
+    private Size? _sizeBefore;
+    private bool _zoomedBefore;
+
+    /// <summary>Give the window back the size (and maximized state) it had before the viewer resized it.</summary>
+    public void RestoreSize()
+    {
+        lock (_gate)
+        {
+            if (_sizeBefore is not Size s || !IsWindow(_hwnd)) return;
+            _sizeBefore = null;
+            if (_zoomedBefore) { ShowWindow(_hwnd, SW_MAXIMIZE); Log.Info("mirror: source window maximized again, as before the mirror"); return; }
+            SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, s.Width, s.Height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            Log.Info($"mirror: source window back to its own size {s.Width}x{s.Height}");
+        }
+    }
+
     private void Resize(int w, int h)
     {
         if (!IsWindow(_hwnd) || w < 50 || h < 50) return;
+        if (_sizeBefore == null && GetWindowRect(_hwnd, out var first))
+        {
+            _zoomedBefore = IsZoomed(_hwnd);
+            _sizeBefore = new Size(first.Right - first.Left, first.Bottom - first.Top);
+        }
         if (IsZoomed(_hwnd)) ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
         if (!GetWindowRect(_hwnd, out var r)) return;
         int extraW = 0, extraH = 0;
@@ -154,6 +177,7 @@ internal sealed class MirrorTarget
     }
 
     private const uint SWP_NOSIZE = 0x1;
+    private const int SW_MAXIMIZE = 3;
     private const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
     private const uint SMTO_ABORTIFHUNG = 0x2;
     [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeoutMs, out IntPtr result);

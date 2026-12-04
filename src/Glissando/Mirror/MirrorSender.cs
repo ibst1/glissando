@@ -127,6 +127,7 @@ internal sealed class MirrorSender
     {
         _cts?.Cancel();
         _target.ReleaseAll();
+        _target.RestoreSize();
         WindowHider.Unhide(_hwnd);
         MirrorTarget.EnsureOnScreen(_hwnd);
         // Three copies, like MirrorBegin: a lone MirrorEnd is a best-effort frame, and on the slow direction it
