@@ -4,9 +4,14 @@ using System.Threading.Channels;
 
 namespace Glissando.Printing;
 
-/// <summary>A file to print on the other PC. <see cref="FromFolder"/>: it lay in the print folder, which moves it
-/// to Sent or Failed afterwards.</summary>
-public sealed record PrintJob(string Path, string Printer, bool FromFolder, bool TwoSided);
+/// <summary>A file to print on the other PC. <see cref="FromFolder"/>: it lay in the print folder (or the send
+/// folder), which moves it to Sent or Failed afterwards.
+/// <see cref="Flags"/> non-empty: a file sent rather than printed (see PrintBeginInfo), under <see cref="Name"/>
+/// (a relative path) if given.</summary>
+public sealed record PrintJob(string Path, string Printer, bool FromFolder, bool TwoSided, string Flags = "", string? Name = null)
+{
+    public bool IsFile => Flags != "";
+}
 
 /// <summary>
 /// The sending half of printing on the other PC: one job at a time, in the order given. Chunks go over the UDP
@@ -73,7 +78,7 @@ internal sealed class PrintSender
                 catch (Exception ex) { result = ex.Message; }
                 Interlocked.Decrement(ref _pending);
                 SetProgress("");
-                Log.Info($"print {Path.GetFileName(job.Path)}: {(ok ? "printed" : "failed")} {result}");
+                Log.Info($"{(job.IsFile ? "send" : "print")} {job.Name ?? Path.GetFileName(job.Path)}: {(ok ? (job.IsFile ? "delivered" : "printed") : "failed")} {result}");
                 Finished?.Invoke(job, ok, result);
             }
         }
@@ -82,16 +87,17 @@ internal sealed class PrintSender
 
     private async Task<(bool, string)> SendOne(PrintJob job, CancellationToken ct)
     {
-        string name = Path.GetFileName(job.Path);
-        string where = job.Printer == "" ? "the default printer" : job.Printer;
+        string name = job.Name ?? Path.GetFileName(job.Path);
+        string where = job.IsFile ? "the other PC" : job.Printer == "" ? "the default printer" : job.Printer;
+        if (job.IsFile && new FileInfo(job.Path).Length > PrintFrames.MaxFileBytes) return (false, $"{name} is over {PrintFrames.MaxFileBytes / 1048576} MB");
         byte[] data = await ReadWhenWritten(job.Path, ct);
-        if (data.Length == 0) return (false, "the file is empty");
-        if (data.Length > PrintFrames.MaxBytes) return (false, $"the file is {data.Length / 1048576} MB; at most {PrintFrames.MaxBytes / 1048576} MB can be printed on the other PC");
-        if (!PrintFrames.Printable(job.Path)) return (false, "only PDF files and pictures can be printed on the other PC");
+        if (data.Length == 0 && !job.IsFile) return (false, "the file is empty");
+        if (!job.IsFile && data.Length > PrintFrames.MaxBytes) return (false, $"the file is {data.Length / 1048576} MB; at most {PrintFrames.MaxBytes / 1048576} MB can be printed on the other PC");
+        if (!job.IsFile && !PrintFrames.Printable(job.Path)) return (false, "only PDF files and pictures can be printed on the other PC");
 
         uint id = (uint)Random.Shared.Next(1, int.MaxValue);
         int chunks = (data.Length + PrintFrames.ChunkSize - 1) / PrintFrames.ChunkSize;
-        var begin = PrintFrames.Begin(id, data.Length, PrintFrames.ChunkSize, SHA256.HashData(data), name, job.Printer, job.TwoSided);
+        var begin = PrintFrames.Begin(id, data.Length, PrintFrames.ChunkSize, SHA256.HashData(data), name, job.Printer, job.TwoSided, job.Flags);
         var check = PrintFrames.Check(id);
         Log.Info($"print {name}: {data.Length / 1024} kB in {chunks} chunks to {where}");
         SetProgress($"Sending {name} to {where}");

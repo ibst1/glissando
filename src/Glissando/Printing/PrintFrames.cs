@@ -13,7 +13,12 @@ public enum PrintState : byte
     Failed = 4,   // with a message
 }
 
-public sealed record PrintBeginInfo(uint Job, int Size, int Chunk, byte[] Sha256, string Name, string Printer, bool TwoSided);
+/// <param name="Flags">What the other PC does with the file: "" or "2" print it (two-sided), else a file transfer
+/// (see FileFlags): "F" saves it in Downloads\Glissando, "C..." is part of files copied with Ctrl+C.</param>
+public sealed record PrintBeginInfo(uint Job, int Size, int Chunk, byte[] Sha256, string Name, string Printer, bool TwoSided, string Flags = "")
+{
+    public bool IsFile => Flags.StartsWith('F') || Flags.StartsWith('C');
+}
 
 /// <summary>
 /// Printing on the other PC's printers: the file itself travels (a PDF or a picture) and the other PC prints
@@ -25,6 +30,8 @@ public static class PrintFrames
     /// <summary>File bytes per chunk: with the 9-byte header and the seal this fits a BLE packet (~500 bytes).</summary>
     public const int ChunkSize = 400;
     public const int MaxBytes = 64 * 1024 * 1024;
+    /// <summary>A file sent (not printed) may be bigger; it is held in memory on both sides until it is whole.</summary>
+    public const int MaxFileBytes = 512 * 1024 * 1024;
     public const int MaxRanges = 40;
     public const int BeginFixed = 4 + 4 + 2 + 32 + 1;
 
@@ -36,9 +43,11 @@ public static class PrintFrames
     // PrintBegin: job(u32) size(u32) chunk(u16) sha256(32) nameLen(1) name(UTF-8) printer(UTF-8, the rest; "" = default)
     // Two-sided: the printer is followed by "\n2" (a printer name has no line breaks). Nothing for one-sided, so a
     // peer older than the choice still finds the printer: to it "NAME\n1" was no printer, and it took its default.
-    public static Frame Begin(uint job, int size, int chunk, byte[] sha, string name, string printer, bool twoSided)
+    // A file transfer (not printed) puts its flags there instead: "\nF" or "\nC<batch>,<index>,<count>,<move>".
+    public static Frame Begin(uint job, int size, int chunk, byte[] sha, string name, string printer, bool twoSided, string flags = "")
     {
-        var pr = Encoding.UTF8.GetBytes(twoSided ? printer + "\n2" : printer);
+        string tail = flags != "" ? flags : twoSided ? "2" : "";
+        var pr = Encoding.UTF8.GetBytes(tail != "" ? printer + "\n" + tail : printer);
         var nm = Utf8Prefix(name, Math.Min(255, 400 - BeginFixed - pr.Length));
         var p = new byte[BeginFixed + nm.Length + pr.Length];
         BinaryPrimitives.WriteUInt32LittleEndian(p, job);
@@ -59,10 +68,10 @@ public static class PrintFrames
         if (size <= 0 || chunk == 0) return null;
         string name = Encoding.UTF8.GetString(p, BeginFixed, p[42]);
         string printer = Encoding.UTF8.GetString(p, BeginFixed + p[42], p.Length - BeginFixed - p[42]);
-        bool twoSided = false;
+        string flags = "";
         int nl = printer.LastIndexOf('\n');
-        if (nl >= 0) { twoSided = printer[(nl + 1)..] == "2"; printer = printer[..nl]; }
-        return new(f.U32(0), size, chunk, p[10..42], name, printer, twoSided);
+        if (nl >= 0) { flags = printer[(nl + 1)..]; printer = printer[..nl]; }
+        return new(f.U32(0), size, chunk, p[10..42], name, printer, flags == "2", flags == "2" ? "" : flags);
     }
 
     // PrintChunk: job(u32) index(u32) + the bytes at index * chunk
