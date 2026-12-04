@@ -407,6 +407,7 @@ public sealed class Session : IDisposable
         {
             try
             {
+                UdpPixelLink.AllowDomainNetworks = s.NetworkAtWork;
                 _udp = new UdpPixelLink();
                 _udp.Received += OnUdpReceived;
                 _udp.UpChanged += up => { if (!up) Log.Info("udp: mirror pixels back on BLE"); StateChanged?.Invoke(); };

@@ -121,6 +121,10 @@ public sealed class Settings
     /// control path and carries the pixels itself when this is off or the network does not connect.</summary>
     public bool UdpMirror { get; set; } = true;
 
+    /// <summary>Also use the shared network when it is a work (domain) network. Off: at work only a cable
+    /// straight between the PCs, or Bluetooth, carries the traffic, so the employer's network sees nothing.</summary>
+    public bool NetworkAtWork { get; set; }
+
     /// <summary>The colour of the frame drawn round a window mirrored to this PC, as #RRGGBB. Green like the
     /// tray icon by default.</summary>
     public string MirrorFrameColor { get; set; } = "#4CAF50";

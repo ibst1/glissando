@@ -573,7 +573,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
     private void Apply(Settings working)
     {
-        bool restart = working.Passphrase != _settings.Passphrase || working.Ble != _settings.Ble || working.UdpMirror != _settings.UdpMirror;
+        bool restart = working.Passphrase != _settings.Passphrase || working.Ble != _settings.Ble || working.UdpMirror != _settings.UdpMirror || working.NetworkAtWork != _settings.NetworkAtWork;
         _settings.Passphrase = working.Passphrase;
         _settings.Ble = working.Ble;
         _settings.PeerX = working.PeerX;
@@ -588,6 +588,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.HideMirroredWindow = working.HideMirroredWindow;   // these two were never copied: the boxes looked dead
         _settings.PowerSaveWhenIdle = working.PowerSaveWhenIdle;
         _settings.UdpMirror = working.UdpMirror;
+        _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
         _settings.Placements = working.Placements;
         try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }

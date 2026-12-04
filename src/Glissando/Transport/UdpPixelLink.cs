@@ -28,6 +28,11 @@ namespace Glissando.Transport;
 /// moves there and stays there while it answers; probes keep knocking on direct candidates while the path runs
 /// over anything else, so plugging the cable in moves the path within a second or two. The session then sends
 /// everything but the control plane over it, ahead of Bluetooth (see Session.Enqueue).
+///
+/// At work the shared network is the employer's (Region, university), and their monitoring should not see two
+/// PCs trading encrypted UDP. So a network Windows reports as domain-authenticated is not used at all unless the
+/// user allows it (Settings, <see cref="AllowDomainNetworks"/>): this PC neither offers its addresses there nor
+/// knocks on the other PC's. Home networks and a cable are used as before.
 /// </summary>
 internal sealed class UdpPixelLink : IDisposable
 {
@@ -80,6 +85,39 @@ internal sealed class UdpPixelLink : IDisposable
         AddressesChanged?.Invoke();
     }
 
+    /// <summary>Use the shared network also when it is a domain (work) network. Off by default.</summary>
+    public static volatile bool AllowDomainNetworks;
+
+    // Ids of network cards on a domain-authenticated (work) network, and whether any card is on a network this
+    // PC may use for the path (not a cable, not a work network). Refreshed with the direct subnets.
+    private static volatile HashSet<string> _domainNics = [];
+    private static volatile bool _networkAllowed;
+
+    /// <summary>Whether this PC may use a shared network (not a cable) for the path right now.</summary>
+    public static bool NetworkAllowed => _networkAllowed;
+
+    private static HashSet<string> DomainNics()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var p in Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles())
+            {
+                try
+                {
+                    if (p.GetDomainConnectivityLevel() == Windows.Networking.Connectivity.DomainConnectivityLevel.Authenticated
+                        && p.NetworkAdapter is { } a)
+                        set.Add(a.NetworkAdapterId.ToString("B"));
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex) { Log.Warn("udp: reading network profiles: " + ex.Message); }
+        return set;
+    }
+
+    private static bool OnDomain(NetworkInterface nic) => AllowDomainNetworks ? false : _domainNics.Contains(nic.Id);
+
     // The subnets of this PC's direct cables, as (network, mask); refreshed when the addresses change, since
     // Confirm runs for every datagram and must not list the network cards each time.
     private static volatile (uint net, uint mask)[] _directSubnets = [];
@@ -126,14 +164,23 @@ internal sealed class UdpPixelLink : IDisposable
         catch { return false; }
     }
 
-    private static void RefreshDirectSubnets()
+    /// <summary>Re-read the cables, the work networks and whether a usable shared network is up; true when any
+    /// of it changed (the other PC then needs a fresh Hello).</summary>
+    private static bool RefreshDirectSubnets()
     {
         var list = new List<(uint, uint)>();
+        _domainNics = AllowDomainNetworks ? [] : DomainNics();
+        bool allowed = false;
         try
         {
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (nic.OperationalStatus != OperationalStatus.Up || !IsDirectNic(nic)) continue;
+                if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                bool direct = IsDirectNic(nic);
+                if (!direct && !IsVirtual(nic) && !OnDomain(nic)
+                    && nic.GetIPProperties().UnicastAddresses.Any(u => u.Address.AddressFamily == AddressFamily.InterNetwork && !IsLinkLocal(u.Address)))
+                    allowed = true;
+                if (!direct) continue;
                 foreach (var ua in nic.GetIPProperties().UnicastAddresses)
                 {
                     if (ua.Address.AddressFamily != AddressFamily.InterNetwork || ua.IPv4Mask == null) continue;
@@ -144,7 +191,13 @@ internal sealed class UdpPixelLink : IDisposable
             }
         }
         catch (Exception ex) { Log.Warn("udp: listing direct cables: " + ex.Message); }
-        _directSubnets = [.. list];
+        var subnets = list.ToArray();
+        bool changed = allowed != _networkAllowed || !subnets.SequenceEqual(_directSubnets);
+        if (allowed != _networkAllowed)
+            Log.Info(allowed ? "udp: a home network is up; the network path may be used" : "udp: only work (domain) networks here; the network path is not used, only a cable");
+        _directSubnets = subnets;
+        _networkAllowed = allowed;
+        return changed;
     }
 
     /// <summary>Whether the peer at this address is reached over a cable straight between the PCs.</summary>
@@ -170,6 +223,7 @@ internal sealed class UdpPixelLink : IDisposable
             {
                 if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                 bool cable = IsDirectNic(nic);
+                if (!cable && (IsVirtual(nic) || OnDomain(nic))) continue;   // a work network is not offered
                 foreach (var ua in nic.GetIPProperties().UnicastAddresses)
                 {
                     var a = ua.Address;
@@ -208,6 +262,7 @@ internal sealed class UdpPixelLink : IDisposable
         long now = Stopwatch.GetTimestamp();
         Interlocked.Exchange(ref _lastRx, now);
         bool fromDirect = IsDirect(from.Address);
+        if (!fromDirect && !_networkAllowed) return;   // a work network: not used, even if the other PC knocks
         bool announce = false;
         lock (_gate)
         {
@@ -237,9 +292,17 @@ internal sealed class UdpPixelLink : IDisposable
     /// and drop the path after a few seconds of silence.</summary>
     public void Tick(byte[] probe)
     {
+        // Every ten seconds: a work network's domain check finishes some seconds after the address arrives, and
+        // a cable plugged in or out does not always raise an address change.
+        if (++_ticks % 10 == 0 && RefreshDirectSubnets()) AddressesChanged?.Invoke();
         IPEndPoint[] targets;
         lock (_gate)
         {
+            if (Up && !Direct && !_networkAllowed)
+            {
+                SetUp(false);
+                Log.Info("udp: path down (now on a work network)");
+            }
             if (Up && Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastRx) > Stopwatch.Frequency * SilenceDownMs / 1000)
             {
                 SetUp(false);
@@ -248,7 +311,8 @@ internal sealed class UdpPixelLink : IDisposable
             }
             // Up over something other than a cable: keep knocking on the cable candidates too, so a cable
             // plugged in now takes over.
-            targets = !Up || _peer == null ? _candidates
+            var usable = _networkAllowed ? _candidates : _candidates.Where(e => IsDirect(e.Address)).ToArray();
+            targets = !Up || _peer == null ? usable
                 : Direct ? [_peer]
                 : [_peer, .. _candidates.Where(e => IsDirect(e.Address) && !e.Equals(_peer))];
         }
@@ -257,6 +321,8 @@ internal sealed class UdpPixelLink : IDisposable
             try { _udp.Send(probe, probe.Length, t); } catch { }
         }
     }
+
+    private int _ticks;
 
     private void SetDirect(bool v)
     {
