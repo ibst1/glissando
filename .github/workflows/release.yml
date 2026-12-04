@@ -1,28 +1,47 @@
 name: Release
 
-# Push a tag v0.3.<n> to publish. build.ps1 is for local builds (it also installs
-# and restarts Glissando), so the release publishes directly with the same flags.
+# Every push to main publishes a release v0.3.<commit count> - the same number build.ps1 gives a local
+# build of that commit - so Glissando's updater (Updater.cs) finds it. A pushed tag v* still publishes too.
+# build.ps1 is for local builds (it also installs and restarts Glissando), so this publishes directly.
 on:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the commit count is the build number
 
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME -replace '^v', '' -replace '-.*$', ''
+          } else {
+            $version = "0.3.$(git rev-list --count HEAD)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - name: Publish self-contained single-file exe
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME -replace '^v', '' -replace '-.*$', ''
+          $version = '${{ steps.v.outputs.version }}'
           $info = "$version+$($env:GITHUB_SHA.Substring(0, 7))"
           $buildTime = Get-Date -Format 'yyyy-MM-dd HH:mm'
           dotnet publish src/Glissando/Glissando.csproj -c Release -r win-x64 --self-contained true `
@@ -33,5 +52,7 @@ jobs:
       - name: Create release and attach exe
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
           files: dist/Glissando.exe
           generate_release_notes: true

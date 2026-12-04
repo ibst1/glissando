@@ -442,7 +442,7 @@ internal sealed class SettingsForm : Form
     private readonly PlacementCanvas _canvas = new() { Dock = DockStyle.Fill };
     private readonly NumericUpDown _peerX = new() { Minimum = -30000, Maximum = 30000, Width = 80 };
     private readonly NumericUpDown _peerY = new() { Minimum = -30000, Maximum = 30000, Width = 80 };
-    private readonly CheckBox _capture = new(), _clip = new(), _autostart = new(), _hideCursor = new(), _keysFollow = new(), _hideMirror = new(), _udpMirror = new(), _networkAtWork = new(), _powerSave = new();
+    private readonly CheckBox _capture = new(), _clip = new(), _autostart = new(), _hideCursor = new(), _keysFollow = new(), _hideMirror = new(), _udpMirror = new(), _networkAtWork = new(), _powerSave = new(), _wormholes = new(), _autoUpdate = new();
     private readonly Button _frameColor = new() { AutoSize = false, Size = new Size(36, 20), FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 2, 6, 0) };
     private readonly ComboBox _ble = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly Label _btInfo = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
@@ -741,6 +741,10 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(Header("Power"));
         _powerSave.Checked = working.PowerSaveWhenIdle;
         layout.Controls.Add(Option(_powerSave, "Save power after 5 minutes without input (the first move after a pause is then slower)"));
+        _wormholes.Checked = working.Wormholes;
+        layout.Controls.Add(Option(_wormholes, "Wormhole: an edge with no screen of the other PC next to it leads to the other PC's screen straight ahead, across the gap"));
+        _autoUpdate.Checked = working.AutoUpdate;
+        layout.Controls.Add(Option(_autoUpdate, "Update automatically: restart into a newer Glissando.exe that Unisono puts here, and check GitHub for a new release every few hours"));
         return page;
     }
 
@@ -965,6 +969,8 @@ internal sealed class SettingsForm : Form
         _s.NetworkAtWork = _networkAtWork.Checked;
         _s.MirrorFrame = _frameColor.BackColor;
         _s.PowerSaveWhenIdle = _powerSave.Checked;
+        _s.Wormholes = _wormholes.Checked;
+        _s.AutoUpdate = _autoUpdate.Checked;
         Settings.StartWithWindows = _autostart.Checked;
         Saved?.Invoke(_s);
         return true;

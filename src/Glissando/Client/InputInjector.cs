@@ -32,6 +32,8 @@ public sealed class InputInjector
     private bool _returnArmed;
     private readonly HashSet<(ushort vk, ushort scan, bool ext)> _keysDown = [];
     private readonly HashSet<byte> _buttonsDown = [];
+    private readonly WinDrag _winDrag = new();
+    private bool _winUsed;   // Win+drag used: its release must not open the Start menu
     private readonly object _gate = new();
 
     // When each held key was last pressed (or auto-repeated). A modifier the other PC really holds is re-sent
@@ -264,6 +266,7 @@ public sealed class InputInjector
     private void InjectMove(int dx, int dy)
     {
         Native.Send(Native.Mouse(Native.MOUSEEVENTF_MOVE, dx, dy));
+        _winDrag.Follow();
         if (!Native.GetCursorPos(out var cur)) return;
         var p = new Point(cur.X - _screen.X, cur.Y - _screen.Y);
         if (!_returnArmed)
@@ -294,6 +297,9 @@ public sealed class InputInjector
             case 5: flag = down ? Native.MOUSEEVENTF_XDOWN : Native.MOUSEEVENTF_XUP; data = 2; break;
             default: return;
         }
+        // Win + left-drag moves the window here (see WinDrag); the press and release never reach the window.
+        if (button == 1 && !down && _winDrag.Active) { _winDrag.End(); return; }
+        if (button == 1 && down && WinOnlyHeld() && _winDrag.TryBegin()) { _winUsed = true; return; }
         if (down) _buttonsDown.Add(button); else _buttonsDown.Remove(button);
         Native.Send(Native.Mouse(flag, data: data));
     }
@@ -314,8 +320,20 @@ public sealed class InputInjector
                 if (m.vk != 0 && Native.IsModifierVk(m.vk))
                     SendKey(m.vk, m.scan, up: false, m.ext);
 
+        if (up && vk is Native.VK_LWIN or Native.VK_RWIN && _winUsed)
+        {
+            _winUsed = false;
+            SendKey(0xE8, 0, up: false, ext: false);   // a key in between: Win going up opens no Start menu
+            SendKey(0xE8, 0, up: true, ext: false);
+        }
         SendKey(vk, scan, up, ext);
     }
+
+    /// <summary>Win held by the controller, and no Ctrl, Shift or Alt (those are other shortcuts).</summary>
+    private bool WinOnlyHeld() =>
+        _keysDown.Any(k => k.vk is Native.VK_LWIN or Native.VK_RWIN)
+        && !_keysDown.Any(k => k.vk is 0x10 or 0x11 or 0x12 or Native.VK_LSHIFT or Native.VK_RSHIFT
+            or Native.VK_LCONTROL or Native.VK_RCONTROL or Native.VK_LMENU or Native.VK_RMENU);
 
     /// <summary>
     /// Inject a key. Modifiers and most keys go by virtual-key code, which sets the state the OS applies to
@@ -346,6 +364,7 @@ public sealed class InputInjector
                 if (Native.IsModifierVk(k.vk)) ReleaseModifier(k.vk, k.ext); else SendKey(k.vk, k.scan, up: true, k.ext);
             _keysDown.Clear();
             _keyDownAt.Clear();
+            _winDrag.End();
             foreach (var b in _buttonsDown.ToArray()) Button(b, false);
             _buttonsDown.Clear();
         }

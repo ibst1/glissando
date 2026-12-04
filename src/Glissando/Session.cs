@@ -19,6 +19,12 @@ public interface IClipboardAccess
 
     /// <summary>Put an encoded picture (PNG or JPEG) on the clipboard.</summary>
     void SetImage(byte[] encoded);
+
+    /// <summary>Files and folders copied (or, <paramref name="move"/>, cut) in Explorer; null when there are none.</summary>
+    string[]? GetFiles(out bool move) { move = false; return null; }
+
+    /// <summary>Put files on the clipboard as Explorer does, so Ctrl+V pastes (or, cut, moves) them.</summary>
+    void SetFiles(string[] paths, bool move) { }
 }
 
 /// <summary>
@@ -28,6 +34,9 @@ public interface IClipboardAccess
 public sealed class Session : IDisposable
 {
     public event Action? StateChanged;
+    /// <summary>The other PC runs another build (its name, its version). Once per version it reports.</summary>
+    public event Action<string, string>? VersionMismatch;
+    private string? _mismatchSeen;
 
     /// <summary>Raised when placement or the peer's monitors were adopted from the other PC (settings already saved).</summary>
     public event Action? SettingsChanged;
@@ -497,12 +506,34 @@ public sealed class Session : IDisposable
         _printOut.Finished += (job, ok, message) => PrintFinished?.Invoke(job, ok, message);
         _printIn = new Printing.PrintReceiver(() => _s.AcceptPrintJobs, Enqueue);
         _printIn.Notice += (text, error) => PrintNotice?.Invoke(text, error);
+        _files.Notice += (text, error) => PrintNotice?.Invoke(text, error);
+        _printIn.FileArrived = _files.Arrived;
+        _files.ClipboardFilesReady += (batch, top, move) =>
+        {
+            try { _clipboard.SetFiles(top, move); }
+            catch (Exception ex) { Log.Warn("clipboard files write: " + ex.Message); }
+        };
+        _files.CutPasted += batch =>
+        {
+            var p = new byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(p, batch);
+            Send(new Frame(FrameType.FileCutDone, p));
+        };
     }
 
     // ---- printing on the other PC (see Printing.PrintFrames) ----
 
     private readonly Printing.PrintSender _printOut;
     private readonly Printing.PrintReceiver _printIn;
+    private readonly Printing.FileTransfer _files = new();
+
+    /// <summary>Files and folders for Downloads\Glissando on the other PC (tray menu, Send to).</summary>
+    public int SendFiles(IEnumerable<string> items, bool fromOutbox = false, string? root = null)
+    {
+        var jobs = Printing.FileTransfer.DownloadJobs(items, fromOutbox, root);
+        foreach (var j in jobs) _printOut.Add(j);
+        return jobs.Count;
+    }
     private byte _printersId;
     private (byte id, byte[]?[] chunks)? _printersIn;
 
@@ -1040,7 +1071,12 @@ public sealed class Session : IDisposable
                 {
                     _lastHelloSummary = summary;
                     Log.Info(summary);
-                    if (hello.AppVersion != Program.Version) Log.Warn($"build mismatch: this PC {Program.Version}, {hello.Name} {hello.AppVersion}");
+                    if (hello.AppVersion != Program.Version)
+                    {
+                        Log.Warn($"build mismatch: this PC {Program.Version}, {hello.Name} {hello.AppVersion}");
+                        // Different builds broke dragging windows across several times (2026-12-04): say so, once.
+                        if (_mismatchSeen != hello.AppVersion) { _mismatchSeen = hello.AppVersion; VersionMismatch?.Invoke(hello.Name, hello.AppVersion); }
+                    }
                 }
                 AdoptPeerInfo(hello);
                 if (_udp != null && hello.UdpPort != 0 && hello.UdpAddresses is { Length: > 0 } ua) _udp.SetCandidates(ua, hello.UdpPort);
@@ -1114,6 +1150,10 @@ public sealed class Session : IDisposable
 
             case FrameType.PrintCheck:
                 if (Authenticated) _printIn.OnCheck(f);
+                break;
+
+            case FrameType.FileCutDone:
+                if (Authenticated && f.Payload.Length >= 4) { uint b = f.U32(0); Task.Run(() => _files.OnCutPasted(b)); }
                 break;
 
             case FrameType.PrintStatus:
@@ -1360,7 +1400,7 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorDropped;
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorDropped or FrameType.FileCutDone;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>
     private void Send(Frame f)
@@ -1748,6 +1788,12 @@ public sealed class Session : IDisposable
     {
         try
         {
+            // Files copied or cut in Explorer travel as files (see FileTransfer), so Ctrl+V pastes them there.
+            if (_clipboard.GetFiles(out bool cut) is { Length: > 0 } items)
+            {
+                foreach (var job in _files.ClipboardJobs(items, cut)) _printOut.Add(job);
+                return;
+            }
             var text = _clipboard.GetText();
             if (!string.IsNullOrEmpty(text))
             {

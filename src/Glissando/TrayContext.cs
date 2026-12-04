@@ -54,6 +54,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 {
     private readonly Settings _settings;
     private readonly HiddenWindow _window = new();
+    private Updater? _updater;
     private readonly ScrollCatcher _scrollCatcher = new();
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _status;
@@ -68,6 +69,34 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
     private readonly Printing.PrintFolder _printFolder;
+    private readonly System.Threading.Timer _outboxWatch;
+    private int _filesSent;
+
+    /// <summary>Lists of files from Explorer's Send to (Glissando.exe --send): send each, once the other PC is linked.</summary>
+    private void ScanOutbox()
+    {
+        if (!_session.Authenticated) return;
+        try
+        {
+            if (!Directory.Exists(Printing.FileTransfer.OutboxFolder)) return;
+            foreach (var list in Directory.EnumerateFiles(Printing.FileTransfer.OutboxFolder, "*.txt"))
+            {
+                var items = File.ReadAllLines(list).Where(l => l.Trim() != "").ToArray();
+                File.Delete(list);
+                int n = _session.SendFiles(items);
+                Log.Info($"send to the other PC: {n} file(s) from {items.Length} item(s)");
+            }
+        }
+        catch (Exception ex) { Log.Warn("outbox: " + ex.Message); }
+    }
+
+    private void SendFilesDialog()
+    {
+        using var dlg = new OpenFileDialog { Multiselect = true, Title = $"Send files to {PeerLabel}" };
+        if (dlg.ShowDialog() != DialogResult.OK) return;
+        int n = _session.SendFiles(dlg.FileNames);
+        _tray.ShowBalloonTip(3000, "Glissando", $"Sending {n} file{(n == 1 ? "" : "s")} to {PeerLabel}...", ToolTipIcon.Info);
+    }
     private readonly ToolStripMenuItem _bluetoothItem;
     private string _bluetoothShown = "";
     private readonly ContextMenuStrip _menu;
@@ -91,6 +120,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     public TrayContext(Settings settings)
     {
         _settings = settings;
+        Layout.WormholesEnabled = settings.Wormholes;
         _iconIdle = TrayIcons.Make(Color.FromArgb(150, 150, 150));
         _iconReady = TrayIcons.Make(Color.FromArgb(76, 175, 80));
         _iconControlling = TrayIcons.Make(Color.FromArgb(66, 133, 244));
@@ -121,6 +151,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(_mirrorItem);
         menu.Items.Add(_mirrorListItem);
         menu.Items.Add(_printItem);
+        menu.Items.Add("Send files to the other PC...", null, (_, _) => SendFilesDialog());
         _networkSeparator = new ToolStripSeparator { Visible = false };
         menu.Items.Add(_networkSeparator);
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
@@ -219,11 +250,24 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _printFolder = new Printing.PrintFolder(() => _session.Authenticated && _session.PeerPrinters is { All.Length: > 0 });
         _printFolder.FileReady += (path, twoSided) => _session.Print(new Printing.PrintJob(path, FolderPrinter(), FromFolder: true, twoSided ?? _settings.PrintTwoSided));
         _session.PeerPrintersChanged += _printFolder.Scan;
+        // "Send to > Other PC (Glissando)" writes a list of paths into the outbox; send them once linked.
+        _outboxWatch = new System.Threading.Timer(_ => ScanOutbox(), null, 3000, 3000);
+        if (Printing.FileTransfer.EnsureSendTo() is string sendLink) Log.Info($"made the Send to entry {sendLink}");
         // The Explorer menu names the other PC once it is known.
         _session.PeerPrintersChanged += () => Printing.PrintFolder.EnsureExplorerMenu(PeerLabel);
         Printing.PrintFolder.EnsureExplorerMenu(PeerLabel);
         _session.PrintFinished += (job, ok, message) =>
         {
+            if (job.IsFile)
+            {
+                // Files sent (not printed): one balloon when the batch is through; a failure at once.
+                string fname = job.Name ?? Path.GetFileName(job.Path);
+                if (ok) { if (job.Flags.StartsWith('F')) Interlocked.Increment(ref _filesSent); }
+                else _window.BeginInvoke(() => _tray.ShowBalloonTip(15000, "Glissando", $"Could not send {fname} to {PeerLabel}: {message}.", ToolTipIcon.Warning));
+                if (_session.PrintsPending == 0 && Interlocked.Exchange(ref _filesSent, 0) is int n && n > 0)
+                    _window.BeginInvoke(() => _tray.ShowBalloonTip(5000, "Glissando", $"Sent {n} file{(n == 1 ? "" : "s")} to {PeerLabel}: in Downloads\\Glissando there.", ToolTipIcon.Info));
+                return;
+            }
             if (job.FromFolder) _printFolder.Done(job.Path, ok);
             string name = Path.GetFileName(job.Path);
             _window.BeginInvoke(() => _tray.ShowBalloonTip(ok ? 5000 : 15000, "Glissando",
@@ -231,6 +275,17 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
                    : $"Could not print {name} on {PeerLabel}: {message}." + (job.FromFolder ? " The file is in Glissando print\\Failed." : ""),
                 ok ? ToolTipIcon.Info : ToolTipIcon.Warning));
         };
+        _session.VersionMismatch += (peer, version) => _window.BeginInvoke(() => _tray.ShowBalloonTip(15000, "Glissando",
+            $"{peer} runs Glissando {version}, this PC {Program.Version}. Different builds can break mirroring and dragging windows across: update the older one.",
+            ToolTipIcon.Warning));
+        _updater = new Updater(
+            enabled: () => _settings.AutoUpdate,
+            busy: () => _session.Controlling || _session.Controlled || _session.Mirroring || _mirrorRx.Count > 0 || Control.MouseButtons != MouseButtons.None,
+            restart: v =>
+            {
+                _tray.ShowBalloonTip(3000, "Glissando", $"Updating to {v}: restarting.", ToolTipIcon.Info);
+                Exit(restart: true);
+            });
         _session.PrintNotice += (text, error) => _window.BeginInvoke(() =>
             _tray.ShowBalloonTip(error ? 15000 : 5000, "Glissando", text, error ? ToolTipIcon.Warning : ToolTipIcon.Info));
         if (Printing.PrintFolder.EnsureSendTo() is string link) Log.Info($"made the Send to entry {link}");
@@ -755,6 +810,9 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.KeyboardFollowsCursor = working.KeyboardFollowsCursor; // forgotten here at first, like the two below
         _settings.HideMirroredWindow = working.HideMirroredWindow;   // these two were never copied: the boxes looked dead
         _settings.PowerSaveWhenIdle = working.PowerSaveWhenIdle;
+        _settings.Wormholes = working.Wormholes;
+        _settings.AutoUpdate = working.AutoUpdate;
+        Layout.WormholesEnabled = working.Wormholes;
         _settings.UdpMirror = working.UdpMirror;
         _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
@@ -799,8 +857,10 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             Microsoft.Win32.SystemEvents.PowerModeChanged -= _powerHandler;
             Microsoft.Win32.SystemEvents.SessionSwitch -= _sessionHandler;
             _fgTimer.Stop();
+            _updater?.Dispose();
             _fgTimer.Dispose();
             _printFolder.Dispose();
+            _outboxWatch.Dispose();
             _trayCheck.Stop();
             _trayCheck.Dispose();
             InstanceSignals.Dispose();
@@ -870,6 +930,37 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         });
         return result;
     }
+
+    public string[]? GetFiles(out bool move)
+    {
+        string[]? result = null;
+        bool cut = false;
+        _window.Invoke(() =>
+        {
+            if (!Clipboard.ContainsFileDropList()) return;
+            result = Clipboard.GetFileDropList().Cast<string>().ToArray();
+            // Explorer marks Ctrl+X with "Preferred DropEffect" = DROPEFFECT_MOVE (2).
+            if (Clipboard.GetData("Preferred DropEffect") is MemoryStream ms && ms.Length >= 4)
+            {
+                var b = new byte[4];
+                ms.Position = 0;
+                ms.ReadExactly(b);
+                cut = (BitConverter.ToInt32(b) & 2) != 0;
+            }
+        });
+        move = cut;
+        return result;
+    }
+
+    public void SetFiles(string[] paths, bool move) => _window.Invoke(() =>
+    {
+        var data = new DataObject();
+        var list = new System.Collections.Specialized.StringCollection();
+        list.AddRange(paths);
+        data.SetFileDropList(list);
+        data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(move ? 2 : 5)));   // move | copy+link
+        Clipboard.SetDataObject(data, copy: true);
+    });
 
     public void SetImage(byte[] encoded) => _window.Invoke(() =>
     {

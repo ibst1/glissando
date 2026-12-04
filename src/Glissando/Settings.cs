@@ -192,6 +192,12 @@ public sealed class Settings
     /// <summary>After a few minutes without input, ping only every 10 s so the BLE link can idle (first move after that is slower).</summary>
     public bool PowerSaveWhenIdle { get; set; }
 
+    /// <summary>An edge with no screen of the other PC next to it still leads to the one straight ahead.</summary>
+    public bool Wormholes { get; set; } = true;
+
+    /// <summary>Install a newer build by itself: one Unisono put next to the exe, or a GitHub release.</summary>
+    public bool AutoUpdate { get; set; } = true;
+
     /// <summary>Idle time before power saving kicks in.</summary>
     public int PowerSaveAfterMs { get; set; } = 5 * 60_000;
 
