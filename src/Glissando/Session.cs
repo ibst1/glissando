@@ -35,7 +35,7 @@ public sealed class Session : IDisposable
     /// <summary>The other PC asked to see this PC's screen numbers (Identify on its Screens tab). Raised on the
     /// receive thread.</summary>
     public event Action? IdentifyRequested;
-    /// <summary>Win+Shift+M meant for this PC (pressed here, or on the other PC with its keyboard typing here):
+    /// <summary>Win+Alt+M meant for this PC (pressed here, or on the other PC with its keyboard typing here):
     /// mirror this PC's active window, or stop. Raised on the hook or a receive thread.</summary>
     public event Action? MirrorHotkey;
 
@@ -778,7 +778,7 @@ public sealed class Session : IDisposable
         {
             if (Authenticated && (_capture.ForwardKeys || _capture.Remote))
             {
-                Log.Info("mirror hotkey (Win+Shift+M): asking the other PC to mirror its active window");
+                Log.Info("mirror hotkey (Win+Alt+M): asking the other PC to mirror its active window");
                 Send(new Frame(FrameType.MirrorHotkey, []));
             }
             else MirrorHotkey?.Invoke();

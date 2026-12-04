@@ -85,7 +85,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _status = new ToolStripMenuItem("Starting") { Enabled = false };
         _lockItem = new ToolStripMenuItem("Lock cursor to this PC") { ShortcutKeyDisplayString = "Ctrl+Alt+L", CheckOnClick = true };
         _lockItem.Click += (_, _) => _session?.SetLocked(_lockItem.Checked);
-        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Win+Shift+M" };
+        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Win+Alt+M" };
         _mirrorItem.Click += (_, _) => StartMirror();
         // Every open window, ticked if mirrored: tick several in one go. The list stays open while ticking.
         _mirrorListItem = new ToolStripMenuItem("Mirror windows");
@@ -327,7 +327,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         }
     }
 
-    /// <summary>Win+Shift+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
+    /// <summary>Win+Alt+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
     /// mirror shown here from the other PC; otherwise start mirroring it.</summary>
     private void ToggleActiveMirror()
     {
@@ -339,7 +339,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         TrackForeground();
         if (_lastRealWindow != fg)
         {
-            _tray.ShowBalloonTip(3000, "Glissando", "Win+Shift+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
+            _tray.ShowBalloonTip(3000, "Glissando", "Win+Alt+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
             return;
         }
         StartMirror();

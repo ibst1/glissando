@@ -47,7 +47,7 @@ public sealed class InputCapture : IDisposable
 
     /// <summary>Ctrl+Alt+J was pressed while local: the user wants to jump to the other PC without crossing an edge.</summary>
     public event Action? JumpRequested;
-    /// <summary>Win+Shift+M: mirror the active window, or stop mirroring it. Raised on the hook thread.</summary>
+    /// <summary>Win+Alt+M: mirror the active window, or stop mirroring it. Raised on the hook thread.</summary>
     public event Action? MirrorToggleRequested;
 
     /// <summary>The user touched this PC's own mouse/keyboard while it was being controlled: take control back.</summary>
@@ -374,10 +374,10 @@ public sealed class InputCapture : IDisposable
                 if (info.vkCode == Native.VK_L) LockToggleRequested?.Invoke(); else JumpRequested?.Invoke();
                 return 1;
             }
-            if (!up && info.vkCode == Native.VK_M && WinShiftHeld())
+            if (!up && info.vkCode == Native.VK_M && WinAltHeld())
             {
-                // Win+Shift+M (Windows' "restore minimized windows", taken over while Glissando runs). The Win key
-                // still goes up after this; without a key in between Windows would open the Start menu.
+                // Win+Alt+M. The Win and Alt keys still go up after this; without a key in between Windows would
+                // open the Start menu, or the program in front its menu bar.
                 bool forward;
                 lock (_modeGate) forward = _forwardKeys;
                 if (forward) { Output?.Invoke(Frame.TypedKey(0xE8, 0, false, false)); Output?.Invoke(Frame.TypedKey(0xE8, 0, true, false)); }
@@ -438,10 +438,10 @@ public sealed class InputCapture : IDisposable
             LockToggleRequested?.Invoke();
             return 1;
         }
-        if (!up && info.vkCode == Native.VK_M && WinShiftHeld())
+        if (!up && info.vkCode == Native.VK_M && WinAltHeld())
         {
             // Controlling the other PC: its active window is the one meant; the session asks it to mirror that.
-            // The Win and Shift downs went there; a dummy key keeps its Start menu shut when Win goes up.
+            // The Win and Alt downs went there; a dummy key keeps its Start menu and menu bar shut when they go up.
             Output?.Invoke(Frame.Key(0xE8, 0, false, false));
             Output?.Invoke(Frame.Key(0xE8, 0, true, false));
             MirrorToggleRequested?.Invoke();
@@ -507,18 +507,18 @@ public sealed class InputCapture : IDisposable
 
     private bool LCtrlDown() => _physLCtrl && !RCtrlHeld();
 
-    /// <summary>Win and Shift held, here or in the keys going to the other PC.</summary>
-    private bool WinShiftHeld()
+    /// <summary>Win and Alt held, here or in the keys going to the other PC.</summary>
+    private bool WinAltHeld()
     {
         bool win = Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN);
-        bool shift = Native.IsDown(Native.VK_SHIFT);
+        bool alt = Native.IsDown(Native.VK_MENU);
         lock (_modeGate)
         {
             var all = _keysDown.Concat(_typedKeysDown).ToArray();
             win |= all.Any(k => k.vk is Native.VK_LWIN or Native.VK_RWIN);
-            shift |= all.Any(k => k.vk is 0x10 or Native.VK_LSHIFT or Native.VK_RSHIFT);
+            alt |= all.Any(k => k.vk is Native.VK_MENU or Native.VK_LMENU or Native.VK_RMENU);
         }
-        return win && shift;
+        return win && alt;
     }
     private bool AltDown() { lock (_modeGate) return _keysDown.Any(k => k.vk is Native.VK_LMENU or Native.VK_RMENU); }
 
