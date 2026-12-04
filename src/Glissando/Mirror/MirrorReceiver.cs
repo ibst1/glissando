@@ -62,11 +62,20 @@ internal sealed class MirrorReceiver
                 string title = Frame.MirrorTitleOf(f);
                 lock (_gate) { _srcW = w; _srcH = h; _title = title; }
                 Log.Info($"mirror rx #{_id}: begin {w}x{h} \"{title}\"");
-                Ui?.Invoke(() => { if (!_ended) Ensure().Prepare(w, h, title); });
+                Ui?.Invoke(() =>
+                {
+                    if (_ended) return;
+                    var win = Ensure();
+                    win.Prepare(w, h, title);
+                    if (_carry) win.StartCarry();
+                });
                 break;
             }
             case FrameType.MirrorChunk:
                 HandleChunk(f);
+                break;
+            case FrameType.MirrorCarry:
+                if (f.Payload.Length >= 2) { bool on = f.Payload[1] != 0; Ui?.Invoke(() => SetCarry(on)); }
                 break;
             case FrameType.MirrorEnd:
                 lock (_gate) Reset();
@@ -159,6 +168,17 @@ internal sealed class MirrorReceiver
                 });
             }
         }
+    }
+
+    private bool _carry;
+
+    /// <summary>UI thread only. A window dragged over from the other PC: its viewer follows the pointer until
+    /// the drag ends (on = false). Before the first picture there is no window yet; Prepare picks it up.</summary>
+    public void SetCarry(bool on)
+    {
+        if (_carry == on) return;
+        _carry = on;
+        if (_window is { IsDisposed: false } w) { if (on) w.StartCarry(); else w.EndCarry(); }
     }
 
     /// <summary>UI thread only.</summary>

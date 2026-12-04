@@ -175,6 +175,22 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.SettingsChanged += () => _window.BeginInvoke(() => _openForm?.Reload(_settings, _session.PeerName));
         _session.IdentifyRequested += () => _window.BeginInvoke(() => IdentifyOverlay.ShowAll(otherPc: true));
         _session.MirrorHotkey += () => _window.BeginInvoke(ToggleActiveMirror);
+        // A viewer dragged over the edge to the PC it mirrors: the mirror ends, the original shows there again.
+        _session.OwnWindowDraggedOut += h => _window.BeginInvoke(() =>
+        {
+            Mirror.MirrorReceiver? rx;
+            lock (_mirrorRx) rx = _mirrorRx.Values.FirstOrDefault(r => r.WindowHandle == h);
+            if (rx == null) return;
+            Log.Info($"mirror of \"{rx.Title}\" dragged back to the PC it comes from: closing it");
+            rx.StopFromViewer();
+        });
+        // A drag carried over from the other PC ends where this PC's own mouse lets go.
+        _capture.LocalLeftButtonUp += () => _window.BeginInvoke(() =>
+        {
+            Mirror.MirrorReceiver[] all;
+            lock (_mirrorRx) all = [.. _mirrorRx.Values];
+            foreach (var rx in all) rx.SetCarry(false);
+        });
         // Incoming window-mirroring frames arrive on the receive threads; the receiver reassembles and decodes
         // there and asks for the UI thread only to paint.
         _session.MirrorReceived += OnMirrorFrame;

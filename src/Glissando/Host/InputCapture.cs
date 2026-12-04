@@ -15,6 +15,11 @@ public sealed class InputCapture : IDisposable
 {
     public event Action<Frame>? Output;
     public event Action? EnteredRemote;
+    /// <summary>A button pressed here before crossing was released while the cursor is on the other PC (the
+    /// end of a window dragged over the edge). Raised on the hook thread.</summary>
+    public event Action<byte>? HeldButtonReleasedWhileRemote;
+    /// <summary>This PC's own left button went up while the cursor is here. Raised on the hook thread.</summary>
+    public event Action? LocalLeftButtonUp;
     public event Action? LeftRemote;
 
     /// <summary>Ctrl+Alt+L was pressed: the user wants to toggle "keep the cursor on this PC".</summary>
@@ -256,6 +261,7 @@ public sealed class InputCapture : IDisposable
             }
             if (ButtonOf(msg, info.mouseData) is (byte b, bool down))
                 lock (_modeGate) { if (down) _localButtonsDown.Add(b); else _localButtonsDown.Remove(b); }
+            if (msg == Native.WM_LBUTTONUP && (info.flags & Native.LLMHF_INJECTED) == 0) LocalLeftButtonUp?.Invoke();
             return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         }
 
@@ -265,6 +271,7 @@ public sealed class InputCapture : IDisposable
                 if (_localButtonsDown.Remove(lb))
                 {
                     Log.Info($"button {lb} was pressed before crossing: its release stays on this PC");
+                    HeldButtonReleasedWhileRemote?.Invoke(lb);
                     return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
                 }
 
