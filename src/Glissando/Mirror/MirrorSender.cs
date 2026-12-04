@@ -163,7 +163,10 @@ internal sealed class MirrorSender
 
         while (!ct.IsCancellationRequested)
         {
-            if (Environment.TickCount64 < Interlocked.Read(ref _pausedUntil)) { Thread.Sleep(30); continue; }
+            // Paused only once the viewer has a whole first picture: before it the viewer does not even exist on
+            // the other PC (MirrorBegin opens it), so a mirror started by a drag over the edge showed nothing during
+            // the drag and a black window long after it (2026-12-04).
+            if (prev != null && Environment.TickCount64 < Interlocked.Read(ref _pausedUntil)) { Thread.Sleep(30); continue; }
             int t0 = Environment.TickCount;
             bool udp = _udpUp();
             bool cable = udp && _cableUp();
