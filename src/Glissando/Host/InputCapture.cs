@@ -313,7 +313,10 @@ public sealed class InputCapture : IDisposable
                 if (BeingControlled && TakeBackArmed && !KeyboardFollowsCursor) LocalInputWhileControlled?.Invoke();
                 // A modifier alone is not typing: the Ctrl and Alt of Ctrl+Alt+J, pressed to jump over to the other
                 // PC, revealed the mirrored window that still held the focus here (2026-10-05).
-                if (!Native.IsModifierVk(info.vkCode)) LocalActivity?.Invoke(null);
+                // Nor is a key that goes to the other PC (keyboard follows the cursor): it never reaches this PC, so
+                // nobody here typed into the hidden mirrored window. Counting it showed Excel on LU again at the
+                // first key typed for Edge on RS while Excel was mirrored there (2026-12-04).
+                if (!Native.IsModifierVk(info.vkCode) && !_forwardKeys) LocalActivity?.Invoke(null);
             }
             var tk = ((ushort)info.vkCode, (ushort)info.scanCode, ext);
             lock (_modeGate)
