@@ -49,6 +49,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripSeparator _networkSeparator;
     private readonly List<ToolStripItem> _networkItems = [];
     private readonly ToolStripMenuItem _mirrorItem;
+    private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
     private readonly Printing.PrintFolder _printFolder;
     private readonly ToolStripMenuItem _bluetoothItem;
@@ -84,8 +85,13 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _status = new ToolStripMenuItem("Starting") { Enabled = false };
         _lockItem = new ToolStripMenuItem("Lock cursor to this PC") { ShortcutKeyDisplayString = "Ctrl+Alt+L", CheckOnClick = true };
         _lockItem.Click += (_, _) => _session?.SetLocked(_lockItem.Checked);
-        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC");
+        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Ctrl+Alt+M" };
         _mirrorItem.Click += (_, _) => StartMirror();
+        // Every open window, ticked if mirrored: tick several in one go. The list stays open while ticking.
+        _mirrorListItem = new ToolStripMenuItem("Mirror windows");
+        _mirrorListItem.DropDownItems.Add(new ToolStripMenuItem("(none)") { Enabled = false });   // so the arrow shows
+        _mirrorListItem.DropDownOpening += (_, _) => RebuildMirrorList();
+        _mirrorListItem.DropDown.Closing += (_, e) => { if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true; };
         _printItem = new ToolStripMenuItem("Print on the other PC");
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
@@ -97,6 +103,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_lockItem);
         menu.Items.Add(_mirrorItem);
+        menu.Items.Add(_mirrorListItem);
         menu.Items.Add(_printItem);
         _networkSeparator = new ToolStripSeparator { Visible = false };
         menu.Items.Add(_networkSeparator);
@@ -167,6 +174,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.StateChanged += () => _window.BeginInvoke(() => { UpdateTray(); _openForm?.SetPeerLinked(_session.Authenticated); });
         _session.SettingsChanged += () => _window.BeginInvoke(() => _openForm?.Reload(_settings, _session.PeerName));
         _session.IdentifyRequested += () => _window.BeginInvoke(() => IdentifyOverlay.ShowAll(otherPc: true));
+        _session.MirrorHotkey += () => _window.BeginInvoke(ToggleActiveMirror);
         // Incoming window-mirroring frames arrive on the receive threads; the receiver reassembles and decodes
         // there and asks for the UI thread only to paint.
         _session.MirrorReceived += OnMirrorFrame;
@@ -278,6 +286,46 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         if (!Mirror.WindowCapture.Visible(h) || string.IsNullOrEmpty(Mirror.WindowCapture.Title(h))) return;
         if (Mirror.WindowCapture.SizeOf(h) is not Size s || s.Width < 200 || s.Height < 150) return;
         _lastRealWindow = h;
+    }
+
+    /// <summary>The "Mirror windows" list: every open application window here, ticked when mirrored; a click
+    /// starts or stops that one.</summary>
+    private void RebuildMirrorList()
+    {
+        var dd = _mirrorListItem.DropDownItems;
+        foreach (ToolStripItem old in dd.Cast<ToolStripItem>().ToArray()) { dd.Remove(old); old.Dispose(); }
+        var windows = Mirror.WindowCapture.AppWindows();
+        if (windows.Count == 0) { dd.Add(new ToolStripMenuItem("(no windows)") { Enabled = false }); return; }
+        foreach (var (hwnd, title) in windows.OrderBy(w => w.Title, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var item = new ToolStripMenuItem(Short(title, 60)) { Checked = _session.IsMirroring(hwnd) };
+            item.Click += (_, _) =>
+            {
+                if (_session.IsMirroring(hwnd)) _session.StopMirror(hwnd);
+                else if (Mirror.WindowCapture.SizeOf(hwnd) != null) _session.StartMirror(hwnd);
+                item.Checked = _session.IsMirroring(hwnd);
+                UpdateTray();
+            };
+            dd.Add(item);
+        }
+    }
+
+    /// <summary>Ctrl+Alt+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
+    /// mirror shown here from the other PC; otherwise start mirroring it.</summary>
+    private void ToggleActiveMirror()
+    {
+        var fg = Mirror.WindowCapture.Foreground();
+        if (_session.IsMirroring(fg)) { _session.StopMirror(fg); UpdateTray(); return; }
+        Mirror.MirrorReceiver? shownHere;
+        lock (_mirrorRx) shownHere = _mirrorRx.Values.FirstOrDefault(rx => rx.WindowHandle == fg && fg != IntPtr.Zero);
+        if (shownHere != null) { shownHere.StopFromViewer(); UpdateTray(); return; }
+        TrackForeground();
+        if (_lastRealWindow != fg)
+        {
+            _tray.ShowBalloonTip(3000, "Glissando", "Ctrl+Alt+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
+            return;
+        }
+        StartMirror();
     }
 
     /// <summary>Mirror the window last used, beside any already mirrored.</summary>

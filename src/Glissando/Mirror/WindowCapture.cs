@@ -319,6 +319,36 @@ internal static class WindowCapture
         return buf;
     }
 
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    private const uint GW_OWNER = 4;
+    private const long WS_EX_TOOLWINDOW = 0x80;
+    private const int GWL_EXSTYLE = -20;
+
+    /// <summary>The windows a person would call open applications, front to back: visible, not cloaked (another
+    /// virtual desktop, a suspended app), unowned, not tool windows, titled, at least minW x minH, not this
+    /// process's. What the tray's "Mirror windows" list offers.</summary>
+    public static List<(IntPtr Hwnd, string Title)> AppWindows(int minW = 200, int minH = 150)
+    {
+        var list = new List<(IntPtr, string)>();
+        uint me = (uint)Environment.ProcessId;
+        var sb = new StringBuilder(512);
+        EnumWindows((h, _) =>
+        {
+            if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero) return true;
+            if ((GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_TOOLWINDOW) != 0) return true;
+            if (DwmGetWindowAttributeInt(h, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+            if (ProcessId(h) == me) return true;
+            sb.Clear();
+            if (GetWindowTextW(h, sb, sb.Capacity) <= 0) return true;
+            string title = sb.ToString();
+            if (title == "Program Manager") return true;
+            if (!GetWindowRect(h, out var r) || r.Right - r.Left < minW || r.Bottom - r.Top < minH) return true;
+            list.Add((h, title));
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
     /// <summary>First top-level visible window whose title contains <paramref name="titleSubstring"/>.</summary>
     public static IntPtr Find(string titleSubstring)
     {

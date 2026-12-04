@@ -185,6 +185,9 @@ internal sealed class MirrorReceiver
     /// <summary>The source window's title, as the source last sent it.</summary>
     public string Title { get { lock (_gate) return _title; } }
 
+    /// <summary>The viewer window's handle while it is open, else zero. UI thread only.</summary>
+    public IntPtr WindowHandle => _window is { IsDisposed: false, IsHandleCreated: true } w ? w.Handle : IntPtr.Zero;
+
     /// <summary>UI thread only. The user here wants this mirror gone: close its window, which asks the source to
     /// stop; with no window open, ask directly.</summary>
     public void StopFromViewer()
