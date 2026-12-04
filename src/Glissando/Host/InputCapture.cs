@@ -95,16 +95,22 @@ public sealed class InputCapture : IDisposable
     // nudged mouse, while typing into a mirror on the other PC. The next key then typed here, into the hidden
     // mirrored window, and showed it again (CytoRegions, 2026-12-04). Only a button, a wheel turn or a real
     // movement (JitterPx within JitterWindowMs) counts as using this mouse.
+    // The same holds for taking control back while the other PC drives this one: a stray move here ended
+    // the other PC's control in the middle of its work (16:00:46, 2026-12-04).
+    // Only this mouse's own travel is summed: the hook's point minus where the cursor is before the move.
+    // The point alone is no measure while the other PC moves the cursor here; one stray pixel then read as
+    // a jump of everything the other PC had moved since the window began.
     private const int JitterPx = 24, JitterWindowMs = 400;
-    private Native.POINT _mouseAnchor;
-    private long _mouseAnchorAt;
+    private int _mouseTravel;
+    private long _mouseTravelSince;
     private bool DeliberateLocalMouse(int msg, Native.POINT pt)
     {
         if (msg != Native.WM_MOUSEMOVE) return true;
         long now = Stopwatch.GetTimestamp();
-        if (now - _mouseAnchorAt > Stopwatch.Frequency * JitterWindowMs / 1000) { _mouseAnchor = pt; _mouseAnchorAt = now; return false; }
-        if (Math.Abs(pt.X - _mouseAnchor.X) + Math.Abs(pt.Y - _mouseAnchor.Y) < JitterPx) return false;
-        _mouseAnchorAt = 0;   // used: the next stray move starts a fresh window
+        if (now - _mouseTravelSince > Stopwatch.Frequency * JitterWindowMs / 1000) { _mouseTravel = 0; _mouseTravelSince = now; }
+        if (Native.GetCursorPos(out var cur)) _mouseTravel += Math.Abs(pt.X - cur.X) + Math.Abs(pt.Y - cur.Y);
+        if (_mouseTravel < JitterPx) return false;
+        _mouseTravel = 0; _mouseTravelSince = 0;   // used: the next stray move starts a fresh window
         return true;
     }
 
