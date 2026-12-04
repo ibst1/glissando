@@ -287,7 +287,7 @@ public sealed class InputCapture : IDisposable
         if (nCode < 0) return Native.CallNextHookEx(_keyHook, nCode, wParam, lParam);
         var info = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
         bool up = (info.flags & Native.LLKHF_UP) != 0;
-        bool ext = (info.flags & Native.LLKHF_EXTENDED) != 0;
+        bool ext = Native.TrackedExt(info.vkCode, (info.flags & Native.LLKHF_EXTENDED) != 0);   // Shift: see TrackedExt
         // The left Ctrl as the KEYBOARD holds it, in every mode: only a physical press counts for our hotkeys.
         if (info.vkCode == Native.VK_LCONTROL && (info.flags & Native.LLKHF_INJECTED) == 0) _physLCtrl = !up;
         if ((info.flags & Native.LLKHF_INJECTED) == 0)

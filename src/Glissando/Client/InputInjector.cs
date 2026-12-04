@@ -295,6 +295,7 @@ public sealed class InputInjector
 
     private void Key(ushort vk, ushort scan, bool up, bool ext)
     {
+        ext = Native.TrackedExt(vk, ext);
         var key = (vk, scan, ext);
         if (up) { _keysDown.Remove(key); _keyDownAt.Remove(key); }
         else { _keysDown.Add(key); _keyDownAt[key] = System.Diagnostics.Stopwatch.GetTimestamp(); }

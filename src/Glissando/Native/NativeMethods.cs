@@ -46,6 +46,14 @@ internal static class Native
         or VK_LSHIFT or VK_RSHIFT or VK_LCONTROL or VK_RCONTROL or VK_LMENU or VK_RMENU
         or VK_LWIN or VK_RWIN or 0x14 or 0x90 or 0x91;                              // Win, CapsLock, NumLock, ScrollLock
 
+    /// <summary>
+    /// The extended bit to track a key by. Shift has none of its own: with NumLock on, the keyboard wraps an
+    /// arrow/Home/End pressed under Shift in a "fake" Shift up and down that carry the extended bit. Keyed with
+    /// that bit, the fake up missed the real Shift-down and the fake down stayed held forever, so Shift kept
+    /// being re-asserted (Excel, 2026-12-04). Every Shift is therefore tracked, and injected, as not extended.
+    /// </summary>
+    public static bool TrackedExt(uint vk, bool ext) => vk is 0x10 or VK_LSHIFT or VK_RSHIFT ? false : ext;
+
     public const int SM_XVIRTUALSCREEN = 76, SM_YVIRTUALSCREEN = 77, SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79;
 
     /// <summary>Marks input injected by Glissando (dwExtraInfo).</summary>
