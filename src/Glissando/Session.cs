@@ -106,6 +106,21 @@ public sealed class Session : IDisposable
     /// <summary>True while mirror pixels can travel over the shared IP network instead of BLE.</summary>
     public bool UdpUp => _udp?.Up ?? false;
 
+    /// <summary>The shared networks this PC is on, and whether the path may use each (tray menu).</summary>
+    internal UdpPixelLink.NetworkHere[] NetworksHere => _udp == null ? [] : UdpPixelLink.NetworksHere;
+
+    /// <summary>Mark or unmark a network as home (by its Windows name); takes effect at once.</summary>
+    public void SetHomeNetwork(string name, bool home)
+    {
+        var list = _s.HomeNetworks;
+        list.RemoveAll(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        if (home) list.Add(name);
+        UdpPixelLink.HomeNetworks = [.. list];
+        Log.Info(home ? $"udp: \"{name}\" marked as a home network" : $"udp: \"{name}\" no longer a home network");
+        _udp?.Refresh();
+        StateChanged?.Invoke();
+    }
+
     /// <summary>True while a network cable runs straight between the two PCs and answers: then everything but
     /// the control plane goes over it, ahead of Bluetooth (see <see cref="Enqueue"/>).</summary>
     public bool CableUp => _udp is { Up: true, Direct: true } && Authenticated;
@@ -408,6 +423,7 @@ public sealed class Session : IDisposable
             try
             {
                 UdpPixelLink.AllowDomainNetworks = s.NetworkAtWork;
+                UdpPixelLink.HomeNetworks = [.. s.HomeNetworks];
                 _udp = new UdpPixelLink();
                 _udp.Received += OnUdpReceived;
                 _udp.UpChanged += up => { if (!up) Log.Info("udp: mirror pixels back on BLE"); StateChanged?.Invoke(); };

@@ -121,9 +121,14 @@ public sealed class Settings
     /// control path and carries the pixels itself when this is off or the network does not connect.</summary>
     public bool UdpMirror { get; set; } = true;
 
-    /// <summary>Also use the shared network when it is a work (domain) network. Off: at work only a cable
-    /// straight between the PCs, or Bluetooth, carries the traffic, so the employer's network sees nothing.</summary>
+    /// <summary>Use any shared network, work ones too (domain networks, public ones such as eduroam). Off: only a
+    /// home network (Windows: Private, or marked in <see cref="HomeNetworks"/>), a cable, or Bluetooth carries the
+    /// traffic, so the employer's network sees nothing.</summary>
     public bool NetworkAtWork { get; set; }
+
+    /// <summary>Windows network names the user marked as home from the tray menu: used even when Windows calls
+    /// them Public (a new Wi-Fi is Public by default).</summary>
+    public List<string> HomeNetworks { get; set; } = [];
 
     /// <summary>The colour of the frame drawn round a window mirrored to this PC, as #RRGGBB. Green like the
     /// tray icon by default.</summary>

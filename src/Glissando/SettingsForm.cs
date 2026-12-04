@@ -720,7 +720,7 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(Option(_hideMirror, "Hide a window on this PC while it is mirrored to the other PC. It becomes invisible here, as if it had moved over, and shows again when the mirror stops, when you click where it was, or when you type into it."));
         layout.Controls.Add(Option(_udpMirror, "Send the mirrored picture over the network when both PCs are on one (Wi-Fi/LAN): 25-30 frames a second instead of Bluetooth's few. Addresses are exchanged automatically; nothing to configure, no firewall rule. Falls back to Bluetooth by itself."));
         _networkAtWork.Checked = working.NetworkAtWork;
-        layout.Controls.Add(Option(_networkAtWork, "Use the network also at work (a domain network such as the Region's or the university's). Off: at work only a cable straight between the PCs or Bluetooth is used, and the work network sees nothing. Home networks are always used."));
+        layout.Controls.Add(Option(_networkAtWork, "Use any network, work ones too (domain networks, eduroam and other public ones). Off: only home networks are used (Windows calls them Private, or you marked them in the tray menu), plus a cable straight between the PCs or Bluetooth, and a work network sees nothing."));
         _frameColor.BackColor = working.MirrorFrame;
         _frameColor.Click += (_, _) =>
         {

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -29,10 +30,12 @@ namespace Glissando.Transport;
 /// over anything else, so plugging the cable in moves the path within a second or two. The session then sends
 /// everything but the control plane over it, ahead of Bluetooth (see Session.Enqueue).
 ///
-/// At work the shared network is the employer's (Region, university), and their monitoring should not see two
-/// PCs trading encrypted UDP. So a network Windows reports as domain-authenticated is not used at all unless the
-/// user allows it (Settings, <see cref="AllowDomainNetworks"/>): this PC neither offers its addresses there nor
-/// knocks on the other PC's. Home networks and a cable are used as before.
+/// At work the shared network is the employer's (Region, university, eduroam), and their monitoring should not
+/// see two PCs trading encrypted UDP. So a shared network is used only when it is a home network: one Windows
+/// calls Private, or one the user marked from the tray menu (<see cref="HomeNetworks"/>, by its Windows network
+/// name). Public networks (eduroam: RS 2026-12-04) and domain networks are not used unless the user allows work
+/// networks in Settings (<see cref="AllowDomainNetworks"/>). On a network not used this PC neither offers its
+/// addresses nor knocks on the other PC's. A cable is always used.
 /// </summary>
 internal sealed class UdpPixelLink : IDisposable
 {
@@ -85,38 +88,124 @@ internal sealed class UdpPixelLink : IDisposable
         AddressesChanged?.Invoke();
     }
 
-    /// <summary>Use the shared network also when it is a domain (work) network. Off by default.</summary>
+    /// <summary>Use any shared network, work ones (domain, public) included. Off by default.</summary>
     public static volatile bool AllowDomainNetworks;
 
-    // Ids of network cards on a domain-authenticated (work) network, and whether any card is on a network this
-    // PC may use for the path (not a cable, not a work network). Refreshed with the direct subnets.
-    private static volatile HashSet<string> _domainNics = [];
+    /// <summary>Windows network names the user marked as home: used even when Windows calls them Public.</summary>
+    public static volatile string[] HomeNetworks = [];
+
+    /// <summary>How Windows classes a network (NLM_NETWORK_CATEGORY), or Unknown when it could not be read.</summary>
+    public enum Category { Public = 0, Private = 1, Domain = 2, Unknown = -1 }
+
+    /// <summary>A shared network this PC is on: its Windows name, class, and whether the path may use it.</summary>
+    public readonly record struct NetworkHere(string Name, Category Category, bool Used);
+
+    // Per network card id ("{guid}"): the network it is on. Refreshed with the direct subnets.
+    private static volatile Dictionary<string, (string name, Category cat)> _profiles = [];
     private static volatile bool _networkAllowed;
+    private static volatile NetworkHere[] _here = [];
 
     /// <summary>Whether this PC may use a shared network (not a cable) for the path right now.</summary>
     public static bool NetworkAllowed => _networkAllowed;
 
-    private static HashSet<string> DomainNics()
+    /// <summary>The shared networks this PC is on now (not cables), for the tray menu.</summary>
+    public static NetworkHere[] NetworksHere => _here;
+
+    private static bool Allowed(string name, Category cat) => AllowDomainNetworks
+        || cat == Category.Private
+        || (cat != Category.Domain && HomeNetworks.Contains(name, StringComparer.OrdinalIgnoreCase));
+
+    // ---- Network List Manager (netlistmgr.h): the network's name and Public/Private/Domain class per card.
+    // Read-only, no admin needed. WinRT's ConnectionProfile has the domain level but not Public/Private.
+    [ComImport, Guid("DCB00000-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    private interface INetworkListManager
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        [DispId(1)] object GetNetworks(int flags);
+        [DispId(2)] INetwork GetNetwork(Guid id);
+        [DispId(3)] IEnumNetworkConnections GetNetworkConnections();
+    }
+
+    [ComImport, Guid("DCB00006-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface IEnumNetworkConnections
+    {
+        [return: MarshalAs(UnmanagedType.IUnknown)] object NewEnum();   // get__NewEnum: holds its vtable slot
+        [PreserveSig] int Next(int celt, [MarshalAs(UnmanagedType.Interface)] out INetworkConnection? item, out int fetched);
+    }
+
+    [ComImport, Guid("DCB00005-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface INetworkConnection
+    {
+        INetwork GetNetwork();
+        bool IsConnectedToInternet { get; }
+        bool IsConnected { get; }
+        int GetConnectivity();
+        Guid GetConnectionId();
+        Guid GetAdapterId();
+        int GetDomainType();
+    }
+
+    [ComImport, Guid("DCB00002-570F-4A9B-8D69-199FDBA5723B"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface INetwork
+    {
+        [return: MarshalAs(UnmanagedType.BStr)] string GetName();
+        void SetName([MarshalAs(UnmanagedType.BStr)] string name);
+        [return: MarshalAs(UnmanagedType.BStr)] string GetDescription();
+        void SetDescription([MarshalAs(UnmanagedType.BStr)] string d);
+        Guid GetNetworkId();
+        int GetDomainType();
+        object GetNetworkConnections();
+        void GetTimeCreatedAndConnected(out uint lowCreated, out uint highCreated, out uint lowConnected, out uint highConnected);
+        bool IsConnectedToInternet { get; }
+        bool IsConnected { get; }
+        int GetConnectivity();
+        int GetCategory();
+    }
+
+    private static Dictionary<string, (string, Category)> ReadProfiles()
+    {
+        var map = new Dictionary<string, (string, Category)>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var type = Type.GetTypeFromCLSID(new Guid("DCB00C01-570F-4A9B-8D69-199FDBA5723B"));
+            if (type != null && Activator.CreateInstance(type) is INetworkListManager nlm)
+            {
+                var e = nlm.GetNetworkConnections();
+                while (e.Next(1, out var c, out int n) == 0 && n == 1 && c != null)
+                {
+                    try
+                    {
+                        var net = c.GetNetwork();
+                        var cat = (Category)net.GetCategory();
+                        map[c.GetAdapterId().ToString("B")] = (net.GetName() ?? "", cat);
+                    }
+                    catch { }
+                }
+                return map;
+            }
+        }
+        catch (Exception ex) { Log.Warn("udp: reading networks (Network List Manager): " + ex.Message); }
+        // Fallback: WinRT gives the name and the domain level, not Public/Private; such a network counts as
+        // Public, so only one marked as home is used.
         try
         {
             foreach (var p in Windows.Networking.Connectivity.NetworkInformation.GetConnectionProfiles())
             {
                 try
                 {
-                    if (p.GetDomainConnectivityLevel() == Windows.Networking.Connectivity.DomainConnectivityLevel.Authenticated
-                        && p.NetworkAdapter is { } a)
-                        set.Add(a.NetworkAdapterId.ToString("B"));
+                    if (p.NetworkAdapter is not { } a) continue;
+                    var cat = p.GetDomainConnectivityLevel() == Windows.Networking.Connectivity.DomainConnectivityLevel.Authenticated ? Category.Domain : Category.Public;
+                    map[a.NetworkAdapterId.ToString("B")] = (p.ProfileName ?? "", cat);
                 }
                 catch { }
             }
         }
         catch (Exception ex) { Log.Warn("udp: reading network profiles: " + ex.Message); }
-        return set;
+        return map;
     }
 
-    private static bool OnDomain(NetworkInterface nic) => AllowDomainNetworks ? false : _domainNics.Contains(nic.Id);
+    /// <summary>A card on a shared network the path may not use (work, public and not marked home, unknown).</summary>
+    private static bool NotUsed(NetworkInterface nic) =>
+        !(_profiles.TryGetValue(nic.Id, out var p) ? Allowed(p.name, p.cat) : AllowDomainNetworks);
 
     // The subnets of this PC's direct cables, as (network, mask); refreshed when the addresses change, since
     // Confirm runs for every datagram and must not list the network cards each time.
@@ -169,7 +258,8 @@ internal sealed class UdpPixelLink : IDisposable
     private static bool RefreshDirectSubnets()
     {
         var list = new List<(uint, uint)>();
-        _domainNics = AllowDomainNetworks ? [] : DomainNics();
+        var here = new List<NetworkHere>();
+        _profiles = ReadProfiles();
         bool allowed = false;
         try
         {
@@ -177,9 +267,14 @@ internal sealed class UdpPixelLink : IDisposable
             {
                 if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                 bool direct = IsDirectNic(nic);
-                if (!direct && !IsVirtual(nic) && !OnDomain(nic)
+                if (!direct && !IsVirtual(nic)
                     && nic.GetIPProperties().UnicastAddresses.Any(u => u.Address.AddressFamily == AddressFamily.InterNetwork && !IsLinkLocal(u.Address)))
-                    allowed = true;
+                {
+                    var (name, cat) = _profiles.TryGetValue(nic.Id, out var p) ? p : (nic.Name, Category.Unknown);
+                    bool used = !NotUsed(nic);
+                    here.Add(new NetworkHere(name, cat, used));
+                    if (used) allowed = true;
+                }
                 if (!direct) continue;
                 foreach (var ua in nic.GetIPProperties().UnicastAddresses)
                 {
@@ -192,12 +287,23 @@ internal sealed class UdpPixelLink : IDisposable
         }
         catch (Exception ex) { Log.Warn("udp: listing direct cables: " + ex.Message); }
         var subnets = list.ToArray();
+        var hereArr = here.ToArray();
         bool changed = allowed != _networkAllowed || !subnets.SequenceEqual(_directSubnets);
+        if (!hereArr.SequenceEqual(_here))
+            Log.Info("udp: networks here: " + (hereArr.Length == 0 ? "none" : string.Join(", ", hereArr.Select(h => $"\"{h.Name}\" ({h.Category}{(h.Used ? ", used" : ", not used")})"))));
         if (allowed != _networkAllowed)
-            Log.Info(allowed ? "udp: a home network is up; the network path may be used" : "udp: only work (domain) networks here; the network path is not used, only a cable");
+            Log.Info(allowed ? "udp: a home network is up; the network path may be used" : "udp: no home network here (work, public or none); only a cable carries the path");
         _directSubnets = subnets;
+        _here = hereArr;
         _networkAllowed = allowed;
         return changed;
+    }
+
+    /// <summary>The user marked or unmarked a home network: re-read at once and tell the other PC.</summary>
+    public void Refresh()
+    {
+        RefreshDirectSubnets();
+        AddressesChanged?.Invoke();
     }
 
     /// <summary>Whether the peer at this address is reached over a cable straight between the PCs.</summary>
@@ -223,7 +329,7 @@ internal sealed class UdpPixelLink : IDisposable
             {
                 if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
                 bool cable = IsDirectNic(nic);
-                if (!cable && (IsVirtual(nic) || OnDomain(nic))) continue;   // a work network is not offered
+                if (!cable && (IsVirtual(nic) || NotUsed(nic))) continue;   // a work or public network is not offered
                 foreach (var ua in nic.GetIPProperties().UnicastAddresses)
                 {
                     var a = ua.Address;
@@ -301,7 +407,7 @@ internal sealed class UdpPixelLink : IDisposable
             if (Up && !Direct && !_networkAllowed)
             {
                 SetUp(false);
-                Log.Info("udp: path down (now on a work network)");
+                Log.Info("udp: path down (no home network here any more)");
             }
             if (Up && Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastRx) > Stopwatch.Frequency * SilenceDownMs / 1000)
             {

@@ -46,6 +46,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly InputInjector _injector;
     private readonly Icon _iconIdle, _iconReady, _iconControlling, _iconControlled, _iconLocked, _iconError;
     private readonly ToolStripMenuItem _lockItem;
+    private readonly ToolStripSeparator _networkSeparator;
+    private readonly List<ToolStripItem> _networkItems = [];
     private readonly ToolStripMenuItem _mirrorItem;
     private readonly ToolStripMenuItem _printItem;
     private readonly Printing.PrintFolder _printFolder;
@@ -88,7 +90,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
         var menu = _menu = new ContextMenuStrip();
-        menu.Opening += (_, _) => { RebuildMirrorStopItems(); RebuildPrintMenu(); };
+        menu.Opening += (_, _) => { RebuildMirrorStopItems(); RebuildPrintMenu(); RebuildNetworkItems(); };
         menu.Items.Add(new ToolStripMenuItem($"Glissando {Program.VersionLong}") { Enabled = false });
         menu.Items.Add(_status);
         menu.Items.Add(_bluetoothItem);
@@ -96,6 +98,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(_lockItem);
         menu.Items.Add(_mirrorItem);
         menu.Items.Add(_printItem);
+        _networkSeparator = new ToolStripSeparator { Visible = false };
+        menu.Items.Add(_networkSeparator);
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         menu.Items.Add("Reconnect", null, (_, _) => _session?.Reconnect());
         menu.Items.Add("Open log", null, (_, _) => OpenPath(Log.FilePath));
@@ -544,6 +548,39 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         icon = TrayIcons.WithBadge(icon, badge);
         if (_tray.Text != tipText) _tray.Text = tipText;
         if (!ReferenceEquals(_tray.Icon, icon)) _tray.Icon = icon;
+    }
+
+    /// <summary>One row per shared network this PC is on: ticked when the picture and input may go over it.
+    /// A Private (home) network is ticked by Windows' own say and cannot be unticked here; a work (domain)
+    /// network cannot be ticked (Settings allows work networks); any other -- a new Wi-Fi, which Windows calls
+    /// Public -- is ticked by marking it as home here. eduroam is a work network and is left unticked.</summary>
+    private void RebuildNetworkItems()
+    {
+        foreach (var it in _networkItems) { _menu.Items.Remove(it); it.Dispose(); }
+        _networkItems.Clear();
+        var nets = _session?.NetworksHere ?? [];
+        int at = _menu.Items.IndexOf(_networkSeparator) + 1;
+        foreach (var n in nets)
+        {
+            bool marked = _settings.HomeNetworks.Contains(n.Name, StringComparer.OrdinalIgnoreCase);
+            string why = _settings.NetworkAtWork ? " (all networks allowed in Settings)"
+                : n.Category == UdpPixelLink.Category.Private ? " (a private network in Windows)"
+                : n.Category == UdpPixelLink.Category.Domain ? " (a work network)" : "";
+            var item = new ToolStripMenuItem($"Home network: use \"{n.Name}\"{why}")
+            {
+                Checked = n.Used,
+                Enabled = !_settings.NetworkAtWork && n.Category is not (UdpPixelLink.Category.Private or UdpPixelLink.Category.Domain),
+            };
+            string name = n.Name;
+            item.Click += (_, _) =>
+            {
+                _session?.SetHomeNetwork(name, !marked);
+                try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
+            };
+            _menu.Items.Insert(at++, item);
+            _networkItems.Add(item);
+        }
+        _networkSeparator.Visible = nets.Length > 0;
     }
 
     private void ShowBluetoothBalloon(string problem)
