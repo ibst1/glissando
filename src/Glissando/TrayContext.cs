@@ -38,6 +38,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 {
     private readonly Settings _settings;
     private readonly HiddenWindow _window = new();
+    private Updater? _updater;
     private readonly ScrollCatcher _scrollCatcher = new();
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _status;
@@ -75,6 +76,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     public TrayContext(Settings settings)
     {
         _settings = settings;
+        Layout.WormholesEnabled = settings.Wormholes;
         _iconIdle = TrayIcons.Make(Color.FromArgb(150, 150, 150));
         _iconReady = TrayIcons.Make(Color.FromArgb(76, 175, 80));
         _iconControlling = TrayIcons.Make(Color.FromArgb(66, 133, 244));
@@ -214,6 +216,17 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
                    : $"Could not print {name} on {PeerLabel}: {message}." + (job.FromFolder ? " The file is in Glissando print\\Failed." : ""),
                 ok ? ToolTipIcon.Info : ToolTipIcon.Warning));
         };
+        _session.VersionMismatch += (peer, version) => _window.BeginInvoke(() => _tray.ShowBalloonTip(15000, "Glissando",
+            $"{peer} runs Glissando {version}, this PC {Program.Version}. Different builds can break mirroring and dragging windows across: update the older one.",
+            ToolTipIcon.Warning));
+        _updater = new Updater(
+            enabled: () => _settings.AutoUpdate,
+            busy: () => _session.Controlling || _session.Controlled || _session.Mirroring || _mirrorRx.Count > 0 || Control.MouseButtons != MouseButtons.None,
+            restart: v =>
+            {
+                _tray.ShowBalloonTip(3000, "Glissando", $"Updating to {v}: restarting.", ToolTipIcon.Info);
+                Exit(restart: true);
+            });
         _session.PrintNotice += (text, error) => _window.BeginInvoke(() =>
             _tray.ShowBalloonTip(error ? 15000 : 5000, "Glissando", text, error ? ToolTipIcon.Warning : ToolTipIcon.Info));
         if (Printing.PrintFolder.EnsureSendTo() is string link) Log.Info($"made the Send to entry {link}");
@@ -690,6 +703,9 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.KeyboardFollowsCursor = working.KeyboardFollowsCursor; // forgotten here at first, like the two below
         _settings.HideMirroredWindow = working.HideMirroredWindow;   // these two were never copied: the boxes looked dead
         _settings.PowerSaveWhenIdle = working.PowerSaveWhenIdle;
+        _settings.Wormholes = working.Wormholes;
+        _settings.AutoUpdate = working.AutoUpdate;
+        Layout.WormholesEnabled = working.Wormholes;
         _settings.UdpMirror = working.UdpMirror;
         _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
@@ -734,6 +750,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             Microsoft.Win32.SystemEvents.PowerModeChanged -= _powerHandler;
             Microsoft.Win32.SystemEvents.SessionSwitch -= _sessionHandler;
             _fgTimer.Stop();
+            _updater?.Dispose();
             _fgTimer.Dispose();
             _printFolder.Dispose();
             _trayCheck.Stop();

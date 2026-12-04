@@ -28,6 +28,9 @@ public interface IClipboardAccess
 public sealed class Session : IDisposable
 {
     public event Action? StateChanged;
+    /// <summary>The other PC runs another build (its name, its version). Once per version it reports.</summary>
+    public event Action<string, string>? VersionMismatch;
+    private string? _mismatchSeen;
 
     /// <summary>Raised when placement or the peer's monitors were adopted from the other PC (settings already saved).</summary>
     public event Action? SettingsChanged;
@@ -1040,7 +1043,12 @@ public sealed class Session : IDisposable
                 {
                     _lastHelloSummary = summary;
                     Log.Info(summary);
-                    if (hello.AppVersion != Program.Version) Log.Warn($"build mismatch: this PC {Program.Version}, {hello.Name} {hello.AppVersion}");
+                    if (hello.AppVersion != Program.Version)
+                    {
+                        Log.Warn($"build mismatch: this PC {Program.Version}, {hello.Name} {hello.AppVersion}");
+                        // Different builds broke dragging windows across several times (2026-12-04): say so, once.
+                        if (_mismatchSeen != hello.AppVersion) { _mismatchSeen = hello.AppVersion; VersionMismatch?.Invoke(hello.Name, hello.AppVersion); }
+                    }
                 }
                 AdoptPeerInfo(hello);
                 if (_udp != null && hello.UdpPort != 0 && hello.UdpAddresses is { Length: > 0 } ua) _udp.SetCandidates(ua, hello.UdpPort);
