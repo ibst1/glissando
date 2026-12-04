@@ -2,11 +2,15 @@ namespace Glissando;
 
 public enum Dir : byte { Left = 0, Right = 1, Up = 2, Down = 3 }
 
-/// <summary>A monitor: bounds relative to its PC's virtual-screen origin, the number Windows shows for it, and
-/// the identity of the physical panel (EDID model + serial, see MonitorIdentity; empty when unknown).</summary>
-public readonly record struct MonitorRect(Rectangle Bounds, int Number, string Id = "")
+/// <summary>A monitor: bounds relative to its PC's virtual-screen origin, its device number (n of \\.\DISPLAYn,
+/// what saved placements and DisplayArrangement go by), the identity of the physical panel (EDID model + serial,
+/// see MonitorIdentity; empty when unknown), and the number Display settings shows for it (0 = not known).</summary>
+public readonly record struct MonitorRect(Rectangle Bounds, int Number, string Id = "", int Shown = 0)
 {
-    public MonitorRect Offset(Point by) => new(new Rectangle(Bounds.X + by.X, Bounds.Y + by.Y, Bounds.Width, Bounds.Height), Number, Id);
+    public MonitorRect Offset(Point by) => this with { Bounds = new Rectangle(Bounds.X + by.X, Bounds.Y + by.Y, Bounds.Width, Bounds.Height) };
+
+    /// <summary>The number to show people: Display settings' own, else the device number.</summary>
+    public int Label => Shown > 0 ? Shown : Number;
 }
 
 /// <summary>
@@ -238,6 +242,21 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         }
         return result;
     }
+
+    /// <summary>A placement that can be used as it is: no screen of the other PC on top of one of this PC's, and at
+    /// least one edge where the cursor crosses. Shifts (screens moved on their own) count. True when either side's
+    /// screens are unknown. RS took LU's placement from LU's laptop-alone desk at a new desk where LU had three more
+    /// screens, and LU's screens stood on top of RS's laptop panel (2026-12-03).</summary>
+    public static bool IsUsable(MonitorRect[] mine, MonitorRect[] peer, Point origin, Point[]? mineShift = null, Point[]? peerShift = null)
+    {
+        if (mine.Length == 0 || peer.Length == 0) return true;
+        return !Overlaps(Shift(mine, mineShift), Shift(peer, peerShift), origin)
+            && new Layout(mine, peer, origin, mineShift, peerShift).CrossingSegments().Any();
+    }
+
+    /// <summary>The placement as it is when usable (<see cref="IsUsable"/>); otherwise the nearest one that is.</summary>
+    public static Point MakeUsable(MonitorRect[] mine, MonitorRect[] peer, Point origin, Point[]? mineShift = null, Point[]? peerShift = null) =>
+        IsUsable(mine, peer, origin, mineShift, peerShift) ? origin : Snap(Shift(mine, mineShift), Shift(peer, peerShift), origin);
 
     public static bool Overlaps(MonitorRect[] mine, MonitorRect[] peer, Point origin)
     {
@@ -527,6 +546,47 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         return Snap(newMine, newPeer, carried);
     }
 
+    /// <summary>
+    /// A placement for a desk never seen in this exact form, from a remembered desk where all of today's panels (both
+    /// PCs', by EDID identity) stood - even when they were plugged into the other PC then. The panels stay where they
+    /// physically were, so each PC's panels tell how its coordinates sit in that desk's world, and the two together
+    /// where the other PC stands now. RS and LU at the clinic: the two HP screens moved from LU to RS, and Glissando
+    /// took it for a new desk and placed LU on top of RS's screens (2026-12-03). Every one of today's panels must be
+    /// in the desk, each PC's panels where that PC has them now (relative to each other, within a few pixels), and
+    /// the result usable (<see cref="IsUsable"/>) after at most a small snap. The most recently edited such desk wins; null when there is none.
+    /// </summary>
+    public static (Point Origin, string Key)? PlaceByPanels(IEnumerable<(string Key, Point Origin, string PeerShifts, string MyShifts, long Updated)> desks,
+        MonitorRect[] mine, MonitorRect[] peer)
+    {
+        if (mine.Length == 0 || peer.Length == 0) return null;
+        var now = mine.Concat(peer).ToArray();
+        if (now.Any(m => m.Id == "") || now.Select(m => m.Id).Distinct().Count() != now.Length) return null;
+        const int Slack = 32;
+        foreach (var d in desks.OrderByDescending(d => d.Updated))
+        {
+            if (!TryParseSetupKey(d.Key, out var oldMine, out _, out var oldPeer) || oldPeer.Length == 0) continue;
+            // Where every panel stood in that desk, in its PC's coordinates (screens moved on their own included).
+            var world = new Dictionary<string, Rectangle>(StringComparer.Ordinal);
+            bool ok = true;
+            foreach (var m in Shift(oldMine, ParseShifts(oldMine, d.MyShifts)).Concat(Shift(oldPeer, ParseShifts(oldPeer, d.PeerShifts)).Select(m => m.Offset(d.Origin))))
+                if (m.Id == "" || !world.TryAdd(m.Id, m.Bounds)) { ok = false; break; }
+            if (!ok || now.Any(m => !world.TryGetValue(m.Id, out var w) || w.Size != m.Bounds.Size)) continue;
+            // How far each PC's coordinates are from that world: one move for all of its panels.
+            static Point? Move(MonitorRect[] side, Dictionary<string, Rectangle> world)
+            {
+                // Windows nudges screens a few pixels as they come and go, so the panels rarely agree exactly: the median.
+                var moves = side.Select(m => new Point(world[m.Id].X - m.Bounds.X, world[m.Id].Y - m.Bounds.Y)).ToArray();
+                var d = new Point(moves.Select(p => p.X).Order().ElementAt(moves.Length / 2), moves.Select(p => p.Y).Order().ElementAt(moves.Length / 2));
+                return moves.All(p => Math.Abs(p.X - d.X) <= Slack && Math.Abs(p.Y - d.Y) <= Slack) ? d : null;
+            }
+            if (Move(mine, world) is not Point dMine || Move(peer, world) is not Point dPeer) continue;
+            // A step left by that nudging (a pixel of overlap, a gap) is snapped away; a desk that put them far apart is not this one.
+            var origin = MakeUsable(mine, peer, new Point(dPeer.X - dMine.X, dPeer.Y - dMine.Y));
+            if (Math.Abs(origin.X - (dPeer.X - dMine.X)) <= Slack && Math.Abs(origin.Y - (dPeer.Y - dMine.Y)) <= Slack) return (origin, d.Key);
+        }
+        return null;
+    }
+
     /// <summary>Two desks with the same physical screens on this PC and on the same other PC - the same panels
     /// by EDID identity, whatever their positions or numbers - which is what makes them candidates when the exact
     /// arrangement is not remembered. Where identities are missing (fake monitors, an EDID that could not be
@@ -654,11 +714,18 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         }
         var v = Native.VirtualScreen();
         var ids = MonitorIdentity.Query();
-        var list = LiveScreens()
+        var shown = SettingsNumbers();
+        var screens = LiveScreens();
+        // Screens turned off with their button stay in Windows' layout: they are left out as if unplugged.
+        uint off = OffScreens();
+        var on = screens.Where(s => (off & DisplayBit(s.device)) == 0).ToList();
+        if (on.Count > 0) screens = on;
+        var list = screens
             .Select((s, i) => new MonitorRect(
                 new Rectangle(s.bounds.X - v.X, s.bounds.Y - v.Y, s.bounds.Width, s.bounds.Height),
                 DisplayNumber(s.device, i + 1),
-                ids.TryGetValue(s.device, out var info) ? info.Id : ""))
+                ids.TryGetValue(s.device, out var info) ? info.Id : "",
+                shown.TryGetValue(s.device, out var n) ? n : 0))
             .ToArray();
         return list.Length > 0 ? list : [new MonitorRect(new Rectangle(0, 0, v.Width, v.Height), 1)];
     }
@@ -678,6 +745,38 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         }, IntPtr.Zero);
         return list;
     }
+
+    /// <summary>The screens DalSegno found turned off although Windows still counts them (a DisplayPort screen
+    /// switched off with its button stays in the layout, 2026-11-02): bit n-1 for \\.\DISPLAYn, from the
+    /// "DalSegno.OffScreens" property of DalSegno's hidden script window. 0 without DalSegno.</summary>
+    public static uint OffScreens()
+    {
+        IntPtr h = IntPtr.Zero;
+        var title = new System.Text.StringBuilder(512);
+        while ((h = FindWindowExW(IntPtr.Zero, h, "AutoHotkey", null)) != IntPtr.Zero)
+        {
+            title.Clear();
+            GetWindowTextW(h, title, title.Capacity);
+            var t = title.ToString();
+            // "...\DalSegno.ahk - AutoHotkey v2..." or the release's DalSegno.exe; not DalSegnoPower/DalSegnoProbe
+            if (t.Contains(@"\DalSegno.ahk", StringComparison.OrdinalIgnoreCase) || t.Contains(@"\DalSegno.exe", StringComparison.OrdinalIgnoreCase))
+                return (uint)(long)GetPropW(h, "DalSegno.OffScreens");
+        }
+        return 0;
+    }
+
+    private static uint DisplayBit(string deviceName)
+    {
+        int n = DisplayNumber(deviceName, 0);
+        return n >= 1 && n <= 32 ? 1u << (n - 1) : 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string? className, string? title);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder text, int max);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr GetPropW(IntPtr hWnd, string name);
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr data);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -713,7 +812,40 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         return mine.Length > 0 ? mine.MaxBy(m => (long)m.Bounds.Width * m.Bounds.Height).Bounds.Size : new Size(1920, 1080);
     }
 
-    /// <summary>"\\.\DISPLAY3" -> 3, which is the number Windows shows in Display settings.</summary>
+    /// <summary>The numbers Display settings shows, by device name: the active paths in QueryDisplayConfig's
+    /// order, 1 up. Not the n of \\.\DISPLAYn - on the laptop at the desk 1 is DISPLAY4, then DISPLAY1-3
+    /// (2026-11-02). Empty when Windows will not tell.</summary>
+    private static Dictionary<string, int> SettingsNumbers()
+    {
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        const uint QDC_ONLY_ACTIVE_PATHS = 2;
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint np, out uint nm) != 0) return map;
+        var paths = new byte[np * 72];
+        var modes = new byte[nm * 64];
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return map;
+        for (int i = 0; i < np; i++)
+        {
+            // DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME for the path's source: adapter LUID + source id.
+            var req = new byte[84];
+            BitConverter.GetBytes(1u).CopyTo(req, 0);
+            BitConverter.GetBytes(84u).CopyTo(req, 4);
+            Array.Copy(paths, i * 72, req, 8, 8);
+            Array.Copy(paths, i * 72 + 8, req, 16, 4);
+            if (DisplayConfigGetDeviceInfo(req) != 0) continue;
+            var name = System.Text.Encoding.Unicode.GetString(req, 20, 64).TrimEnd('\0');
+            if (name != "" && !map.ContainsKey(name)) map[name] = map.Count + 1;   // a clone shares its source
+        }
+        return map;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(uint flags, ref uint numPaths, byte[] paths, ref uint numModes, byte[] modes, IntPtr topology);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(byte[] request);
+
+    /// <summary>"\\.\DISPLAY3" -> 3.</summary>
     private static int DisplayNumber(string deviceName, int fallback)
     {
         int i = deviceName.Length;

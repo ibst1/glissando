@@ -42,6 +42,15 @@ internal sealed class MirrorSender
     private const int UdpFps = 30;
     private const int UdpRefreshEveryMs = 40;
 
+    // Over a cable straight between the PCs (gigabit, no other traffic, nobody else's network) the link is no
+    // longer the limit at all: sharper tiles, 60 frames a second, a budget a whole window fits in, and datagrams
+    // as big as an Ethernet frame holds (1 type + 16 header + 1400 + 24 seal = 1441 of 1472 bytes).
+    private const long CableQuality = 75;
+    private const int CableChunkData = 1400;
+    private const int CableFrameBytes = 600_000;
+    private const int CableFps = 60;
+    private const int CableRefreshEveryMs = 20;
+
     private readonly IntPtr _hwnd;
     private readonly byte _id;
     private readonly Func<int> _mirrorCount;
@@ -51,6 +60,7 @@ internal sealed class MirrorSender
     private readonly bool _hide;
     private readonly Func<bool> _udpUp;
     private readonly Action<Frame> _sendUdp;
+    private readonly Func<bool> _cableUp;
     private readonly MirrorTarget _target;
     private CancellationTokenSource? _cts;
     private GpuCapture? _gpu;
@@ -60,8 +70,10 @@ internal sealed class MirrorSender
     /// <param name="send">The BLE path: control frames always, pixels when UDP is down.</param>
     /// <param name="udpUp">Whether the UDP pixel path is up right now (re-read every frame).</param>
     /// <param name="sendUdp">The UDP path for pixel chunks.</param>
-    public MirrorSender(IntPtr hwnd, byte id, Func<int> mirrorCount, Action<Frame> send, Func<int> queueDepth, bool slowLink, bool hide, Func<bool> udpUp, Action<Frame> sendUdp)
+    /// <param name="cableUp">Whether that UDP path runs over a cable straight to the other PC (re-read every frame).</param>
+    public MirrorSender(IntPtr hwnd, byte id, Func<int> mirrorCount, Action<Frame> send, Func<int> queueDepth, bool slowLink, bool hide, Func<bool> udpUp, Action<Frame> sendUdp, Func<bool>? cableUp = null)
     {
+        _cableUp = cableUp ?? (() => false);
         _hwnd = hwnd;
         _id = id;
         _mirrorCount = mirrorCount;
@@ -140,21 +152,22 @@ internal sealed class MirrorSender
         long tCapture = 0, tDiff = 0, tEncode = 0, tSend = 0;
         string lastMode = "";
         int tileEstimate = 2000;   // running average of an encoded tile, seeds the per-frame budget check
-        bool lastUdp = false, pathLogged = false;
+        bool lastUdp = false, lastCable = false, pathLogged = false;
 
         while (!ct.IsCancellationRequested)
         {
             int t0 = Environment.TickCount;
             bool udp = _udpUp();
-            int interval = Math.Max(1, 1000 / (udp ? UdpFps : Fps));
+            bool cable = udp && _cableUp();
+            int interval = Math.Max(1, 1000 / (cable ? CableFps : udp ? UdpFps : Fps));
             int tile = udp ? UdpTile : Tile;
-            long quality = udp ? UdpQuality : Quality;
-            int chunk = udp ? UdpChunkData : ChunkData;
+            long quality = cable ? CableQuality : udp ? UdpQuality : Quality;
+            int chunk = cable ? CableChunkData : udp ? UdpChunkData : ChunkData;
             var sender = udp ? _sendUdp : _send;
-            if (udp != lastUdp || !pathLogged)
+            if (udp != lastUdp || cable != lastCable || !pathLogged)
             {
-                lastUdp = udp; pathLogged = true;
-                Log.Info(udp ? "mirror tx: pixels via UDP (shared network)" : "mirror tx: pixels via BLE");
+                lastUdp = udp; lastCable = cable; pathLogged = true;
+                Log.Info(cable ? "mirror tx: pixels via the cable straight to the other PC" : udp ? "mirror tx: pixels via UDP (shared network)" : "mirror tx: pixels via BLE");
             }
             Bitmap? bmp = null;
             try
@@ -222,7 +235,7 @@ internal sealed class MirrorSender
                 var regions = new List<Rectangle>();
                 var fulls = new List<bool>();
                 // Several mirrors share the link: each gets its part of the budget, so together they load it as one did.
-                int budget = (udp ? UdpFrameBytes : _slowLink ? SlowFrameBytes : FastFrameBytes) / Math.Max(1, _mirrorCount());
+                int budget = (cable ? CableFrameBytes : udp ? UdpFrameBytes : _slowLink ? SlowFrameBytes : FastFrameBytes) / Math.Max(1, _mirrorCount());
                 int planned = 0;
                 for (int idx = 0; (first || fresh) && idx < tileCount && !ct.IsCancellationRequested; idx++)
                 {
@@ -252,7 +265,7 @@ internal sealed class MirrorSender
                 // load, which saturated the slow BLE direction (peripheral -> central) even with nothing to show.
                 bool healing = refreshCursor < tileCount;
                 if (!first && regions.Count == 0 && (udp || _queueDepth() == 0)
-                    && (healing || refreshClock.ElapsedMilliseconds >= (udp ? UdpRefreshEveryMs : RefreshEveryMs)))
+                    && (healing || refreshClock.ElapsedMilliseconds >= (cable ? CableRefreshEveryMs : udp ? UdpRefreshEveryMs : RefreshEveryMs)))
                 {
                     regions.Add(RegionOf(refreshCursor++ % tileCount)); fulls.Add(true);
                     refreshClock.Restart();

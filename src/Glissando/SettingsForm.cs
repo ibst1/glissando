@@ -75,7 +75,7 @@ internal sealed class PlacementCanvas : Control
         var world = Current.MineInWorld();
         (int index, Point pos)? moved = _drag == DragKind.MineOne ? (_dragIndex, _minePos) : _pending;
         if (moved is { } m && m.index < world.Length)
-            world[m.index] = new MonitorRect(new Rectangle(m.pos, world[m.index].Bounds.Size), world[m.index].Number, world[m.index].Id);
+            world[m.index] = world[m.index] with { Bounds = new Rectangle(m.pos, world[m.index].Bounds.Size) };
         return world;
     }
 
@@ -209,8 +209,10 @@ internal sealed class PlacementCanvas : Control
     private static void DrawTiles(Graphics g, MonitorRect[] tiles, Brush fill, Pen border, Brush text,
         Font numberFont, Font font, float scale, PointF origin, StringFormat fmt, string single)
     {
-        foreach (var (world, number, _) in tiles)
+        foreach (var m in tiles)
         {
+            var world = m.Bounds;
+            int number = m.Label;
             var tile = ToCanvas(world, scale, origin);
             g.FillRectangle(fill, tile);
             g.DrawRectangle(border, tile.X, tile.Y, tile.Width, tile.Height);
@@ -440,7 +442,7 @@ internal sealed class SettingsForm : Form
     private readonly PlacementCanvas _canvas = new() { Dock = DockStyle.Fill };
     private readonly NumericUpDown _peerX = new() { Minimum = -30000, Maximum = 30000, Width = 80 };
     private readonly NumericUpDown _peerY = new() { Minimum = -30000, Maximum = 30000, Width = 80 };
-    private readonly CheckBox _capture = new(), _clip = new(), _autostart = new(), _hideCursor = new(), _keysFollow = new(), _hideMirror = new(), _udpMirror = new(), _powerSave = new();
+    private readonly CheckBox _capture = new(), _clip = new(), _autostart = new(), _hideCursor = new(), _keysFollow = new(), _hideMirror = new(), _udpMirror = new(), _networkAtWork = new(), _powerSave = new();
     private readonly Button _frameColor = new() { AutoSize = false, Size = new Size(36, 20), FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 2, 6, 0) };
     private readonly ComboBox _ble = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly Label _btInfo = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
@@ -717,6 +719,8 @@ internal sealed class SettingsForm : Form
         _udpMirror.Checked = working.UdpMirror;
         layout.Controls.Add(Option(_hideMirror, "Hide a window on this PC while it is mirrored to the other PC. It becomes invisible here, as if it had moved over, and shows again when the mirror stops, when you click where it was, or when you type into it."));
         layout.Controls.Add(Option(_udpMirror, "Send the mirrored picture over the network when both PCs are on one (Wi-Fi/LAN): 25-30 frames a second instead of Bluetooth's few. Addresses are exchanged automatically; nothing to configure, no firewall rule. Falls back to Bluetooth by itself."));
+        _networkAtWork.Checked = working.NetworkAtWork;
+        layout.Controls.Add(Option(_networkAtWork, "Use any network, work ones too (domain networks, eduroam and other public ones). Off: only home networks are used (Windows calls them Private, or you marked them in the tray menu), plus a cable straight between the PCs or Bluetooth, and a work network sees nothing."));
         _frameColor.BackColor = working.MirrorFrame;
         _frameColor.Click += (_, _) =>
         {
@@ -952,6 +956,7 @@ internal sealed class SettingsForm : Form
         _s.KeyboardFollowsCursor = _keysFollow.Checked;
         _s.HideMirroredWindow = _hideMirror.Checked;
         _s.UdpMirror = _udpMirror.Checked;
+        _s.NetworkAtWork = _networkAtWork.Checked;
         _s.MirrorFrame = _frameColor.BackColor;
         _s.PowerSaveWhenIdle = _powerSave.Checked;
         Settings.StartWithWindows = _autostart.Checked;

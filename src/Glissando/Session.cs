@@ -106,6 +106,29 @@ public sealed class Session : IDisposable
     /// <summary>True while mirror pixels can travel over the shared IP network instead of BLE.</summary>
     public bool UdpUp => _udp?.Up ?? false;
 
+    /// <summary>The shared networks this PC is on, and whether the path may use each (tray menu).</summary>
+    internal UdpPixelLink.NetworkHere[] NetworksHere => _udp == null ? [] : UdpPixelLink.NetworksHere;
+
+    /// <summary>Mark or unmark a network as home (by its Windows name); takes effect at once.</summary>
+    public void SetHomeNetwork(string name, bool home)
+    {
+        var list = _s.HomeNetworks;
+        list.RemoveAll(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        if (home) list.Add(name);
+        UdpPixelLink.HomeNetworks = [.. list];
+        Log.Info(home ? $"udp: \"{name}\" marked as a home network" : $"udp: \"{name}\" no longer a home network");
+        _udp?.Refresh();
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>True while a network cable runs straight between the two PCs and answers: then everything but
+    /// the control plane goes over it, ahead of Bluetooth (see <see cref="Enqueue"/>).</summary>
+    public bool CableUp => _udp is { Up: true, Direct: true } && Authenticated;
+
+    // When this PC's addresses last changed (0 = no change pending): the peer hears the new ones in a Hello a
+    // moment later, once the burst of change events has settled.
+    private long _addressesChangedAt;
+
     /// <summary>Raised on the receive thread with each incoming window-mirroring frame; the tray marshals it to
     /// the UI thread and into a MirrorReceiver.</summary>
     public event Action<Frame>? MirrorReceived;
@@ -136,7 +159,7 @@ public sealed class Session : IDisposable
             do id = (byte)(id == 255 ? 1 : id + 1); while (_mirrors.ContainsKey(id));
             _lastMirrorId = id;
             m = new Mirror.MirrorSender(hwnd, id, () => { lock (_mirrorGate) return _mirrors.Count; }, Enqueue, () => Volatile.Read(ref _queued),
-                slowLink: !_channel.IsCentral, hide: _s.HideMirroredWindow, udpUp: () => UdpUp, sendUdp: SendUdp);
+                slowLink: !_channel.IsCentral, hide: _s.HideMirroredWindow, udpUp: () => UdpUp, sendUdp: SendUdp, cableUp: () => CableUp);
             m.Gone += gone => StopMirror(gone.Hwnd);
             _mirrors[id] = m;
         }
@@ -204,7 +227,8 @@ public sealed class Session : IDisposable
     private long _lastPong, _lastLivePing, _lastOneWayReconnect;   // is the peer HEARING us? see TimerLoop
     private int _pingsSincePong;
     private long _linkedSince;   // when the current link came up, for the stuck-handshake watchdog
-    private long _lastActivePing, _lastRttLog, _lastPeriodicHello;
+    private long _lastActivePing, _lastRttLog, _lastPeriodicHello, _lastOffCheck;
+    private uint _lastOff;
     private string _lastHelloSummary = "";
     private double _lastRttLogged;
     private int _queued;
@@ -213,13 +237,15 @@ public sealed class Session : IDisposable
     private readonly Dictionary<byte, (byte total, byte[]?[] chunks)> _clipIn = [];
     private string _setupKey = "";
     private uint _lastStaleView, _lastOtherDesk;
+    private long _refusedPlacement = -1;
 
     /// <summary>The screen setup changed (start, displays added or removed, the peer's monitors arrived): bring
     /// in the placement remembered for it, or remember the current one for a setup seen for the first time.</summary>
     private void ReconcilePlacement(string why)
     {
         var mine = Layout.MyMonitors();
-        if (why != "start" && RestoreArrangement(mine)) return;
+        // Screens turned off (Layout.OffScreens) have not moved: nothing to put back.
+        if (why != "start" && Layout.OffScreens() == 0 && RestoreArrangement(mine)) return;
         var key = Layout.SetupKey(mine, PeerName ?? "", _s.OtherMonitorList);
         bool peerSwapped = false;
         string? borrowed = null;
@@ -241,6 +267,14 @@ public sealed class Session : IDisposable
         if (key == _setupKey) return;
         var previous = _setupKey;
         _setupKey = key;
+        // A remembered placement that puts the other PC's screens on top of ours was never right for this desk (one
+        // taken from the other PC before Layout.IsUsable was checked, 2026-12-03): forget it and place afresh.
+        if (_s.Placements.TryGetValue(key, out var remembered) && !Layout.IsUsable(mine, _s.OtherMonitorList, new Point(remembered.PeerX, remembered.PeerY),
+                Layout.ParseShifts(mine, remembered.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, remembered.PeerShifts)))
+        {
+            Log.Info($"screen setup ({why}): the placement remembered for this desk, other PC at ({remembered.PeerX},{remembered.PeerY}), puts its screens on top of this PC's or beside none; forgetting it");
+            _s.Placements.Remove(key);
+        }
         if (_s.RecallPlacement(key, out bool changed))
         {
             Log.Info($"screen setup ({why}): recalled placement, other PC at ({_s.PeerX},{_s.PeerY}){(changed ? "" : " (as now)")}");
@@ -265,12 +299,32 @@ public sealed class Session : IDisposable
             // (2026-10-17).
             bool sameDeskAsBefore = Layout.IsCompleteSetupKey(previous) && Layout.SameScreens(previous, key);
             string? pick = matches.Length == 1 ? matches[0] : borrowed != null && matches.Contains(borrowed) ? borrowed : null;
+            // No remembered desk with these screens on each PC, but one where all of them stood - some plugged into
+            // the other PC then: they have not moved, so neither has the other PC (see Layout.PlaceByPanels).
+            if (pick == null && !sameDeskAsBefore
+                && Layout.PlaceByPanels(_s.Placements.Where(kv => kv.Key != key).Select(kv => (kv.Key, new Point(kv.Value.PeerX, kv.Value.PeerY), kv.Value.PeerShifts, kv.Value.MyShifts, kv.Value.Updated)),
+                    mine, _s.OtherMonitorList) is { } placed)
+            {
+                var (byPanels, fromDesk) = placed;
+                var from = _s.Placements[fromDesk];
+                // As an edit made now: a placement the other PC carried here from another desk must not win over it.
+                _s.PeerX = byPanels.X; _s.PeerY = byPanels.Y; _s.PlacementUpdated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), from.Updated);
+                _s.PeerShifts = ""; _s.MyShifts = "";
+                _s.RememberPlacement(key);
+                try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
+                Log.Info($"screen setup ({why}): new, but every screen here stood at a remembered desk{(from.Name != "" ? $" (\"{from.Name}\")" : "")}: placing the other PC by them, at ({byPanels.X},{byPanels.Y})");
+                RebuildLayout();
+                SettingsChanged?.Invoke();
+                if (Linked) SendHello();
+                return;
+            }
             if (pick != null && !sameDeskAsBefore)
             {
                 var only = _s.Placements[pick];
                 // Same panels, moved (rearranged in Display settings, perhaps from Glissando's own Screens tab): the
                 // other PC still stands beside the panel it stood beside, so carry the placement by that panel.
                 var carriedOrigin = Layout.CarryPlacement(new Point(only.PeerX, only.PeerY), pick, key) ?? new Point(only.PeerX, only.PeerY);
+                carriedOrigin = Layout.MakeUsable(mine, _s.OtherMonitorList, carriedOrigin, Layout.ParseShifts(mine, only.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, only.PeerShifts));
                 _s.PeerX = carriedOrigin.X; _s.PeerY = carriedOrigin.Y; _s.PlacementUpdated = only.Updated;
                 _s.PeerShifts = only.PeerShifts; _s.MyShifts = only.MyShifts;
                 _s.RememberPlacement(key);
@@ -290,6 +344,8 @@ public sealed class Session : IDisposable
                 // over by a screen the two share - or, with none, not filed at all: the docked placement stored
                 // as is under the laptop-alone desk put the other PC at a corner (2026-10-09).
                 Point? carried = Layout.IsCompleteSetupKey(previous) ? Layout.CarryPlacement(new Point(px, py), previous, key) : new Point(px, py);
+                if (carried is Point raw)
+                    carried = Layout.MakeUsable(mine, _s.OtherMonitorList, raw, Layout.ParseShifts(mine, _s.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, _s.PeerShifts));
                 if (carried is not Point c)
                 {
                     // The placement in use is another desk's: start from the default rather than leave its numbers
@@ -366,9 +422,18 @@ public sealed class Session : IDisposable
         {
             try
             {
+                UdpPixelLink.AllowDomainNetworks = s.NetworkAtWork;
+                UdpPixelLink.HomeNetworks = [.. s.HomeNetworks];
                 _udp = new UdpPixelLink();
                 _udp.Received += OnUdpReceived;
                 _udp.UpChanged += up => { if (!up) Log.Info("udp: mirror pixels back on BLE"); StateChanged?.Invoke(); };
+                _udp.DirectChanged += direct =>
+                {
+                    Log.Info(direct ? "cable: a cable runs straight to the other PC; input, mirror and clipboard go over it ahead of Bluetooth"
+                                    : "cable: gone; back on the network path or Bluetooth");
+                    StateChanged?.Invoke();
+                };
+                _udp.AddressesChanged += () => Interlocked.Exchange(ref _addressesChangedAt, Stopwatch.GetTimestamp());
                 Log.Info($"udp: pixel path listening on port {_udp.LocalPort}");
             }
             catch (Exception ex) { Log.Warn("udp: pixel path unavailable: " + ex.Message); _udp = null; }
@@ -540,7 +605,7 @@ public sealed class Session : IDisposable
         sb.AppendLine($"Bluetooth health: this PC {Transport.BleHealth.Describe(Transport.BleHealth.Current)}{(Transport.BleHealth.LastSign != "" ? $" (last sign: {Transport.BleHealth.LastSign})" : "")}; {PeerName} {Transport.BleHealth.Describe(PeerBluetooth)}");
         sb.AppendLine($"State: controlling={Controlling} controlled={Controlled} keysForwarded={_capture.ForwardKeys} locked={Locked} sessionLocked={LocalLocked} peerLocked={PeerLocked} powerSaving={_powerSaving} peerPowerSaving={PeerPowerSaving} idle={Native.IdleMs() / 1000} s");
         sb.AppendLine($"Counters: movesForwarded={Interlocked.Read(ref _capture.MovesForwarded)} rejectedPackets={Rejected} queued={Volatile.Read(ref _queued)} dedupSeen={_dedupSeen.Count}");
-        sb.AppendLine(_udp == null ? "UDP pixel path: off" : $"UDP pixel path: port {_udp.LocalPort} up={_udp.Up} peer={_udp.Peer?.ToString() ?? "-"} sent={_udp.SentBytes / 1024} kB received={_udp.ReceivedBytes / 1024} kB");
+        sb.AppendLine(_udp == null ? "UDP pixel path: off" : $"UDP pixel path: port {_udp.LocalPort} up={_udp.Up} cable={_udp.Direct} peer={_udp.Peer?.ToString() ?? "-"} sent={_udp.SentBytes / 1024} kB received={_udp.ReceivedBytes / 1024} kB");
         sb.AppendLine($"Printing: acceptHere={_s.AcceptPrintJobs} peerPrinters={(PeerPrinters is { } pp ? $"{pp.All.Length}, default \"{pp.Default}\"" : "unknown")} folderPrinter=\"{_s.PrintPrinter}\" pending={PrintsPending} {PrintProgress}");
         sb.AppendLine($"Settings: ble={_s.Ble} capture={_s.CaptureEnabled} clipboard={_s.SyncClipboard} hideCursor={_s.HideCursorWhileControlling} powerSave={_s.PowerSaveWhenIdle} keepalive={_s.KeepaliveMs} timeout={_s.PeerTimeoutMs} passphrase={(string.IsNullOrEmpty(_s.Passphrase) ? "(empty)" : $"set, {_s.Passphrase.Length} chars")} placementUpdated={_s.PlacementUpdated}");
         sb.AppendLine($"Layout: peerOrigin={layout.PeerOrigin} virtualScreen={Layout.MyVirtualScreen()}");
@@ -1124,12 +1189,34 @@ public sealed class Session : IDisposable
         }
         _lastOtherDesk = 0;
         long ours = ClaimedPlacementUpdated;
-        bool newer = hello.PlacementUpdated > ours;
+        bool newer = hello.PlacementUpdated > ours, claim = false;
         // Nobody has saved a placement yet and the two defaults disagree (both say "the other PC is to my
         // right"): let the PC with the greater name adopt the other's view, so the pair is at least consistent
         // and the cursor can come back. Saving in the settings dialog on either PC replaces this.
         bool tieBreak = !newer && hello.PlacementUpdated == ours && (theirView != myView || hello.PeerShifts != _s.MyShifts || hello.MyShifts != _s.PeerShifts)
             && string.CompareOrdinal(Environment.MachineName, hello.Name) > 0;
+        // A placement that puts the other PC's screens on top of ours (or beside none of them) is not this desk's,
+        // however new: it was carried from a desk with other screens. Keep ours - made usable - and claim it as the
+        // newer edit, so the other PC takes it instead (see Layout.IsUsable).
+        var mineNow = Layout.MyMonitors();
+        if ((newer || tieBreak) && !Layout.IsUsable(mineNow, _s.OtherMonitorList, theirView,
+                Layout.ParseShifts(mineNow, hello.PeerShifts), Layout.ParseShifts(_s.OtherMonitorList, hello.MyShifts)))
+        {
+            var keep = Layout.MakeUsable(mineNow, _s.OtherMonitorList, new Point(_s.PeerX ?? myView.X, _s.PeerY ?? myView.Y),
+                Layout.ParseShifts(mineNow, _s.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, _s.PeerShifts));
+            Log.Info($"{hello.Name} sends a placement that puts its screens on top of this PC's (or beside none): not adopting it; keeping ours, other PC at {keep}");
+            newer = tieBreak = false;
+            if (_refusedPlacement != hello.PlacementUpdated && Layout.IsCompleteSetupKey(_setupKey))
+            {
+                _refusedPlacement = hello.PlacementUpdated;
+                _s.PeerX = keep.X;
+                _s.PeerY = keep.Y;
+                _s.PlacementUpdated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), hello.PlacementUpdated + 1);
+                _s.RememberPlacement(_setupKey);
+                changed = true;
+                claim = true;
+            }
+        }
         if (newer || tieBreak)
         {
             Log.Info($"adopting placement from {hello.Name}{(tieBreak ? " (tie-break)" : "")}: peer origin at {theirView}");
@@ -1158,6 +1245,7 @@ public sealed class Session : IDisposable
         RebuildLayout();
         try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         SettingsChanged?.Invoke();
+        if (claim && Linked) SendHello();
     }
 
     // ---- sending -----------------------------------------------------------------
@@ -1220,8 +1308,29 @@ public sealed class Session : IDisposable
         lock (_relGate) { _dedupSeen.Clear(); _dedupOrder.Clear(); }
     }
 
+    /// <summary>The control plane stays on Bluetooth even when a cable is there: the handshake, the pings that
+    /// measure and watch the Bluetooth link, and its own framing. A cable can be pulled at any moment; Bluetooth is
+    /// the link that is always there.</summary>
+    private static bool StaysOnBluetooth(FrameType t) => t is FrameType.Hello or FrameType.HelloAck or FrameType.Ping
+        or FrameType.Pong or FrameType.Bye or FrameType.Reliable or FrameType.Ack or FrameType.UdpProbe or FrameType.Batch;
+
+    /// <summary>Over the cable, when one runs straight to the other PC; false when there is none (or this frame
+    /// stays on Bluetooth), and the caller queues it on Bluetooth as before.</summary>
+    private bool TrySendCable(Frame f)
+    {
+        if (StaysOnBluetooth(f.Type)) return false;
+        var c = _cryptoUdp;
+        var u = _udp;
+        if (c == null || u is not { Up: true, Direct: true } || !Authenticated) return false;
+        return u.Send(c.Seal(f.Encode()));
+    }
+
     private void Enqueue(Frame f)
     {
+        // A cable straight to the other PC comes first: no queue, no pacing, well under a millisecond. Keys,
+        // buttons and the control frames still go over Bluetooth as well (the copies Send makes): if the cable is
+        // pulled mid-keystroke the key-up must still arrive, and the far side drops whichever copy comes second.
+        if (TrySendCable(f) && !IsReliableType(f.Type)) return;
         // Drop mouse moves rather than let a stalled link build a long queue.
         if (f.Type == FrameType.MouseMove && Volatile.Read(ref _queued) > 64) return;
         if (f.Type == FrameType.MirrorPointer && Volatile.Read(ref _queued) > 64) return;
@@ -1341,6 +1450,19 @@ public sealed class Session : IDisposable
                 // the link down the cursor stayed blank for minutes under a moving mouse (2026-10-05).
                 long now = Stopwatch.GetTimestamp();
                 if (_injector.Active || (!_capture.Remote && now - _capture.LastLocalMouseTicks < Stopwatch.Frequency / 2)) CursorHider.Restore(CursorHider.Mirror);
+                // Screens turned off or on with their button bring no display change unless DalSegno moves the
+                // primary screen: watch its list of screens that are off instead, every 2 s.
+                if (now - _lastOffCheck > Stopwatch.Frequency * 2)
+                {
+                    _lastOffCheck = now;
+                    uint off = Layout.OffScreens();
+                    if (off != _lastOff)
+                    {
+                        Log.Info($"screens turned off (DalSegno): 0x{_lastOff:X} -> 0x{off:X}; rebuilding the layout");
+                        _lastOff = off;
+                        ScreenChanged();
+                    }
+                }
                 if (!_channel.IsLinked) continue;
                 if (now - _stSince > Stopwatch.Frequency * 2)
                 {
@@ -1455,6 +1577,15 @@ public sealed class Session : IDisposable
                 // The UDP pixel path: once a second, knock on the peer's candidates until one answers, then keep
                 // the hole open; and let the path lapse after a few seconds of silence. Sealed like any frame,
                 // so a stray datagram from elsewhere can never bring it up.
+                // A cable plugged in or pulled changes this PC's addresses: tell the other PC once the change has
+                // settled, so it knocks on the new ones at once instead of at the next minute's Hello.
+                long changedAt = Interlocked.Read(ref _addressesChangedAt);
+                if (changedAt != 0 && Authenticated && now - changedAt > Stopwatch.Frequency * 2
+                    && Interlocked.CompareExchange(ref _addressesChangedAt, 0, changedAt) == changedAt)
+                {
+                    Log.Info("udp: this PC's network addresses changed; telling the other PC");
+                    SendHello();
+                }
                 if (_udp != null && Authenticated && _cryptoUdp is { } cu && now - _lastUdpTick > Stopwatch.Frequency)
                 {
                     _lastUdpTick = now;
@@ -1633,6 +1764,7 @@ public sealed class Session : IDisposable
             if (!Linked) return $"Looking for the other PC ({TransportStatus})";
             if (!Authenticated) return TransportStatus.StartsWith("other PC runs") ? TransportStatus : "Linked, authenticating (do both passphrases match?)";
             string rtt = RttMs > 0 ? $", {RttMs:F0} ms" : "";
+            if (CableUp) rtt += ", over cable";
             // Show the peer's build next to its name; flag it when it differs from ours.
             string peer = string.IsNullOrEmpty(PeerVersion) ? PeerName
                 : PeerVersion == Program.Version ? $"{PeerName} [{PeerVersion}]"

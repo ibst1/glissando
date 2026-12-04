@@ -12,7 +12,7 @@ public class ProtocolTests
         MonitorRect[] monitors =
         [
             new(new Rectangle(0, 1200, 2560, 1440), 1),
-            new(new Rectangle(2560, 0, 1920, 1200), 4),
+            new(new Rectangle(2560, 0, 1920, 1200), 4, Shown: 1),
         ];
         var info = new HelloInfo(true, new Point(-640, 0), new Size(7680, 2640), 1234567890123, nonce, monitors, "Lärkan", "0.3.9+abc1234.dirty",
             DeskName: "Hemma", DeskNameUpdated: 42, ReceiverView: 0xDEADBEEF, PeerShifts: "DEL%2F1=10,-20", MyShifts: "#2=0,1080", PlacementDesk: 0xCAFEF00D);
