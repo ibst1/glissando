@@ -40,6 +40,31 @@ internal static class WindowCapture
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
 
     public static IntPtr Foreground() => GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GUITHREADINFO
+    {
+        public int cbSize; public uint flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    private const uint GUI_INMOVESIZE = 0x2, GA_ROOT = 2;
+
+    /// <summary>The top-level window in Windows' move/size loop right now (dragged by its title bar), else zero.
+    /// GUITHREADINFO does not tell a move from a resize by an edge; a resize dragged over the screen edge is
+    /// rare enough to be taken as a move.</summary>
+    public static IntPtr DraggedWindow()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return IntPtr.Zero;
+        var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+        uint thread = GetWindowThreadProcessId(fg, out _);
+        if (!GetGUIThreadInfo(thread, ref info) || (info.flags & GUI_INMOVESIZE) == 0 || info.hwndMoveSize == IntPtr.Zero) return IntPtr.Zero;
+        var root = GetAncestor(info.hwndMoveSize, GA_ROOT);
+        return root != IntPtr.Zero ? root : info.hwndMoveSize;
+    }
     public static string ClassName(IntPtr hwnd)
     {
         var sb = new StringBuilder(128);

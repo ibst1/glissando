@@ -109,7 +109,7 @@ public sealed class Settings
 
     /// <summary>This PC's keyboard types where the cursor is. For a mouse that belongs to the other PC: keys typed
     /// here go to the other PC whenever its cursor is at home there, and type here while its cursor is on this PC
-    /// (a key then no longer takes this PC back; its mouse still does). Ctrl+Alt+L keeps the keyboard here.</summary>
+    /// (a key then no longer takes this PC back; its mouse still does). Win+Alt+K keeps the keyboard here.</summary>
     public bool KeyboardFollowsCursor { get; set; }
 
     /// <summary>Make a window invisible on this PC while it is mirrored to the other one; it shows again when the

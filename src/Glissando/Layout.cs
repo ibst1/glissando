@@ -122,14 +122,23 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
                 // cursor there) and where the placement has them.
                 Point? hit = null;
                 int hitMonitor = -1;
+                bool blocked = false;
                 for (int k = 1; k <= EdgeTolerance; k++)
                 {
                     var q = Add(p, Unit(d), k);
-                    if (Mine.Any(o => Contains(o.Bounds, q))) break;
+                    if (Mine.Any(o => Contains(o.Bounds, q))) { blocked = true; break; }
                     var qw = Add(q, shift);
-                    if (mineWorld.Any(o => Contains(o.Bounds, qw))) break;
+                    if (mineWorld.Any(o => Contains(o.Bounds, qw))) { blocked = true; break; }
                     hitMonitor = Array.FindIndex(peer, o => Contains(o.Bounds, qw));
                     if (hitMonitor >= 0) { hit = qw; break; }
+                }
+                // Nothing within reach, and none of my own screens in the way: a screen of the other PC straight
+                // ahead across a gap still counts -- a wormhole. Screens drawn by resolution, not physical size,
+                // leave gaps where the real screens touch (LU's 1 beside RS's 1, 2026-12-04).
+                if (hit == null && !blocked && Wormhole(p, d, shift, mineWorld, peer) is (Point wq, int wm))
+                {
+                    hit = wq;
+                    hitMonitor = wm;
                 }
                 if (hit is not Point qp) continue;
                 var into = Add(PeerOrigin, PeerShiftAt(hitMonitor));
@@ -146,6 +155,44 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         foreach (var c in candidates)
             if (c.Dir == primary) return c;
         return candidates[0];
+    }
+
+    /// <summary>The nearest screen of the other PC straight ahead of my edge point <paramref name="p"/> in
+    /// direction <paramref name="d"/> (beyond the edge tolerance), with none of my own screens nearer on that
+    /// line: where the cursor lands through the gap (world coordinates), and that screen's index.</summary>
+    private (Point at, int monitor)? Wormhole(Point p, Dir d, Point shift, MonitorRect[] mineWorld, MonitorRect[] peer)
+    {
+        var pw = Add(p, shift);
+        bool horizontal = d is Dir.Left or Dir.Right;
+        int along = horizontal ? pw.Y : pw.X;
+        // Distance from the edge to rectangle b along d, if b lies straight ahead on the line; else null.
+        int? Ahead(Rectangle b)
+        {
+            if (horizontal ? along < b.Top || along >= b.Bottom : along < b.Left || along >= b.Right) return null;
+            int dist = d switch
+            {
+                Dir.Right => b.Left - pw.X,
+                Dir.Left => pw.X - (b.Right - 1),
+                Dir.Down => b.Top - pw.Y,
+                _ => pw.Y - (b.Bottom - 1),
+            };
+            return dist > 0 ? dist : null;
+        }
+        int best = int.MaxValue, bestIdx = -1;
+        for (int i = 0; i < peer.Length; i++)
+            if (Ahead(peer[i].Bounds) is int dd && dd < best) { best = dd; bestIdx = i; }
+        if (bestIdx < 0) return null;
+        foreach (var o in mineWorld.Select(m => m.Bounds).Concat(Mine.Select(m => Shifted(m.Bounds, shift))))
+            if (Ahead(o) is int od && od < best) return null;   // one of my own screens is in the way
+        var t = peer[bestIdx].Bounds;
+        var at = d switch
+        {
+            Dir.Right => new Point(t.Left, pw.Y),
+            Dir.Left => new Point(t.Right - 1, pw.Y),
+            Dir.Down => new Point(pw.X, t.Top),
+            _ => new Point(pw.X, t.Bottom - 1),
+        };
+        return (at, bestIdx);
     }
 
     /// <summary>Clamps <paramref name="p"/> into the monitor that contains <paramref name="reference"/> (or the nearest monitor).</summary>
@@ -181,7 +228,7 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
     }
 
     /// <summary>Every stretch of my monitor edges that leads to the other PC, in the placement's coordinates.</summary>
-    public IEnumerable<EdgeSegment> CrossingSegments()
+    public IEnumerable<EdgeSegment> CrossingSegments(bool wormholes = true)
     {
         var peer = PeerInMine().Select(m => m.Bounds).ToArray();
         var mineWorld = MineInWorld();
@@ -225,6 +272,28 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
                 int fixedPos = d switch { Dir.Left => r.Left, Dir.Right => r.Right, Dir.Up => r.Top, _ => r.Bottom };
                 foreach (var (a, b) in intervals)
                     if (b > a) yield return new EdgeSegment(d, fixedPos, a, b, shift);
+
+                if (!wormholes) continue;
+                // Wormholes: the rest of the edge, where a screen of the other PC lies straight ahead across a
+                // gap with none of mine nearer (see Wormhole). Sampled along the edge, in 8 px steps.
+                int len = vertical ? r.Height : r.Width, start = vertical ? r.Top : r.Left;
+                int? runFrom = null;
+                for (int o = 0; o <= len; o += 8)
+                {
+                    int pos = start + Math.Min(o, len - 1);
+                    bool covered = intervals.Any(iv => pos >= iv.a && pos < iv.b);
+                    var edgePoint = d switch
+                    {
+                        Dir.Left => new Point(r.Left, pos),
+                        Dir.Right => new Point(r.Right - 1, pos),
+                        Dir.Up => new Point(pos, r.Top),
+                        _ => new Point(pos, r.Bottom - 1),
+                    };
+                    bool worm = o < len && !covered && Wormhole(new Point(edgePoint.X - shift.X, edgePoint.Y - shift.Y), d, shift, mineWorld, PeerInMine()) != null;
+                    if (worm) runFrom ??= pos;
+                    else if (runFrom is int a0) { yield return new EdgeSegment(d, fixedPos, a0, pos, shift); runFrom = null; }
+                }
+                if (runFrom is int a1) yield return new EdgeSegment(d, fixedPos, a1, start + len, shift);
             }
         }
     }
@@ -251,7 +320,7 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
     {
         if (mine.Length == 0 || peer.Length == 0) return true;
         return !Overlaps(Shift(mine, mineShift), Shift(peer, peerShift), origin)
-            && new Layout(mine, peer, origin, mineShift, peerShift).CrossingSegments().Any();
+            && new Layout(mine, peer, origin, mineShift, peerShift).CrossingSegments(wormholes: false).Any();
     }
 
     /// <summary>The placement as it is when usable (<see cref="IsUsable"/>); otherwise the nearest one that is.</summary>
@@ -314,7 +383,7 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
                     }
                 }
 
-        bool Valid(Point o) => !Overlaps(mine, peer, o) && new Layout(mine, peer, o).CrossingSegments().Any();
+        bool Valid(Point o) => !Overlaps(mine, peer, o) && new Layout(mine, peer, o).CrossingSegments(wormholes: false).Any();
         long Dist(Point p, Point q) => Sq(p.X - q.X) + Sq(p.Y - q.Y);
 
         var valid = candidates.Where(c => Valid(c.o)).Distinct().ToList();
@@ -542,7 +611,7 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         var carried = new Point(origin.X + dMine.X - dPeer.X, origin.Y + dMine.Y - dPeer.Y);
         // Still touching and clear of our screens: keep it exactly. Otherwise (it stood beside a monitor that is
         // gone) bring it to the nearest edge.
-        if (!Overlaps(newMine, newPeer, carried) && new Layout(newMine, newPeer, carried).CrossingSegments().Any()) return carried;
+        if (!Overlaps(newMine, newPeer, carried) && new Layout(newMine, newPeer, carried).CrossingSegments(wormholes: false).Any()) return carried;
         return Snap(newMine, newPeer, carried);
     }
 

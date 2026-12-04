@@ -5,6 +5,9 @@ public sealed class InputInjector
 {
     /// <summary>Raised when the cursor left one of our monitors toward the other PC.</summary>
     public event Action<Crossing>? ReturnEdgeHit;
+    /// <summary>The cursor is leaving for the other PC with the left button held through us: the window being
+    /// dragged, if any, read before the button is let go (which ends Windows' move loop). Under _gate.</summary>
+    public event Action<IntPtr>? LeavingWithDrag;
     public event Action? StateChanged;
 
     /// <summary>Raised when mouse or key input arrives while not active: the controller still thinks it drives us.</summary>
@@ -271,6 +274,8 @@ public sealed class InputInjector
         }
         if (Layout.FindCrossing(p, dx, dy) is not Crossing back) return;
         _pendX = _pendY = 0;   // the rest of this movement belongs to the other PC now
+        if (_buttonsDown.Contains(1) && Mirror.WindowCapture.DraggedWindow() is var dragged && dragged != IntPtr.Zero)
+            LeavingWithDrag?.Invoke(dragged);
         ReleaseAll();
         _returnArmed = false;
         SetActive(false);

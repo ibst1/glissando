@@ -62,11 +62,20 @@ internal sealed class MirrorReceiver
                 string title = Frame.MirrorTitleOf(f);
                 lock (_gate) { _srcW = w; _srcH = h; _title = title; }
                 Log.Info($"mirror rx #{_id}: begin {w}x{h} \"{title}\"");
-                Ui?.Invoke(() => { if (!_ended) Ensure().Prepare(w, h, title); });
+                Ui?.Invoke(() =>
+                {
+                    if (_ended) return;
+                    var win = Ensure();
+                    win.Prepare(w, h, title);
+                    if (_carry) win.StartCarry();
+                });
                 break;
             }
             case FrameType.MirrorChunk:
                 HandleChunk(f);
+                break;
+            case FrameType.MirrorCarry:
+                if (f.Payload.Length >= 2) { bool on = f.Payload[1] != 0; Ui?.Invoke(() => SetCarry(on)); }
                 break;
             case FrameType.MirrorEnd:
                 lock (_gate) Reset();
@@ -161,6 +170,20 @@ internal sealed class MirrorReceiver
         }
     }
 
+    private bool _carry;
+
+    /// <summary>UI thread only. A window dragged over from the other PC: its viewer follows the pointer until
+    /// the drag ends (on = false). Before the first picture there is no window yet; Prepare picks it up.</summary>
+    public void SetCarry(bool on)
+    {
+        if (_carry == on) return;
+        _carry = on;
+        if (_window is { IsDisposed: false } w) { if (on) w.StartCarry(); else w.EndCarry(); }
+        // Dropped before the first picture came: no window to say so, and the source waits for the drop to send
+        // pixels again. Tell it here.
+        else if (!on) Send?.Invoke(Frame.MirrorDropped(_id, home: false));
+    }
+
     /// <summary>UI thread only.</summary>
     private MirrorWindow Ensure()
     {
@@ -168,6 +191,7 @@ internal sealed class MirrorReceiver
         {
             _window = new MirrorWindow(_id, () => FrameColor?.Invoke() ?? Color.FromArgb(76, 175, 80));
             _window.Input = f => Send?.Invoke(f);
+            _window.CarryEnded += () => { _carry = false; Send?.Invoke(Frame.MirrorDropped(_id, home: false)); };
             _window.FormClosed += (_, _) =>
             {
                 // Closed by the user (the X): the mirror is over for this PC. The window asked the source to
@@ -184,6 +208,17 @@ internal sealed class MirrorReceiver
 
     /// <summary>The source window's title, as the source last sent it.</summary>
     public string Title { get { lock (_gate) return _title; } }
+
+    public byte Id => _id;
+
+    /// <summary>UI thread only. The viewer was dragged back to the PC it mirrors: close it without asking the
+    /// source to stop (it ends the mirror itself on MirrorDropped, and its End must not reopen this).</summary>
+    public void CloseCarriedHome()
+    {
+        _ended = true;
+        _carry = false;
+        if (_window is { IsDisposed: false } w) w.CloseForMirror();
+    }
 
     /// <summary>The viewer window's handle while it is open, else zero. UI thread only.</summary>
     public IntPtr WindowHandle => _window is { IsDisposed: false, IsHandleCreated: true } w ? w.Handle : IntPtr.Zero;

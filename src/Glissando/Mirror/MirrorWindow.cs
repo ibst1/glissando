@@ -36,6 +36,49 @@ internal sealed class MirrorWindow : Form
     private bool _sizing;        // the user is dragging a border; the size is sent when the drag ends
     private bool _sizingByCode;  // ClientSize set here to follow the source; not a request to resize it
     private bool _closingForMirror;
+    private System.Windows.Forms.Timer? _carryTimer;
+    private long _carryUntil;
+
+    /// <summary>Follow the pointer, held by the top of its frame as if by a title bar, until EndCarry
+    /// (the drag ended) or 30 s at most. The window being dragged over from the other PC.</summary>
+    public void StartCarry()
+    {
+        _carryUntil = Environment.TickCount64 + 30_000;
+        if (_carryTimer != null) return;
+        TopMost = true;
+        _carryTimer = new System.Windows.Forms.Timer { Interval = 15 };
+        _carryTimer.Tick += (_, _) =>
+        {
+            if (Environment.TickCount64 > _carryUntil) { EndCarry(); return; }
+            var c = Cursor.Position;
+            int grabX = Math.Min(160, Width / 3);
+            // Held by the frame's top edge, not inside the picture: a pointer over the picture is sent to the
+            // source, whose cursor would then drag its hidden window about as well.
+            var at = new Point(c.X - grabX, c.Y - Math.Max(1, B / 2));
+            if (Location != at) Location = at;
+        };
+        _carryTimer.Start();
+        if (!Visible) Show();
+    }
+
+    /// <summary>Raised when a carry ends here (the drop, or the 30 s limit): the source sends pictures again.</summary>
+    public event Action? CarryEnded;
+
+    /// <summary>The drag ended: stay where dropped, in front and active.</summary>
+    public void EndCarry()
+    {
+        if (_carryTimer == null) return;
+        CarryEnded?.Invoke();
+        _carryTimer.Stop();
+        _carryTimer.Dispose();
+        _carryTimer = null;
+        TopMost = false;
+        // Dropped partly off the screen: pull it back so the frame can be grabbed.
+        var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        int x = Math.Clamp(Left, wa.Left - Width + 120, wa.Right - 120), y = Math.Clamp(Top, wa.Top, wa.Bottom - 60);
+        if (x != Left || y != Top) Location = new Point(x, y);
+        Activate();
+    }
 
     /// <summary>True once the user closed this window (not the mirror ending).</summary>
     public bool ClosedByUser { get; private set; }
@@ -314,7 +357,7 @@ internal sealed class MirrorWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _backing?.Dispose();
+        if (disposing) { _backing?.Dispose(); _carryTimer?.Dispose(); }
         base.Dispose(disposing);
     }
 }

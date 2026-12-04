@@ -712,15 +712,21 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(Option(_clip, "Copy clipboard text across when the cursor crosses"));
         layout.Controls.Add(Option(_hideCursor, "Hide this PC's cursor while controlling the other PC (swaps the system cursors; restored on return, and on next start if Glissando is ever killed while they are hidden)"));
         _keysFollow.Checked = working.KeyboardFollowsCursor;
-        layout.Controls.Add(Option(_keysFollow, "This PC's keyboard follows the mouse used last. After the other PC's mouse has been here and gone home, keys typed here go to the other PC; the moment this PC's own mouse moves, they type here again (and a key no longer takes this PC back while the other cursor is here; moving this PC's mouse still does). Ctrl+Alt+L keeps the keyboard here."));
+        layout.Controls.Add(Option(_keysFollow, "This PC's keyboard follows the mouse used last. After the other PC's mouse has been here and gone home, keys typed here go to the other PC; the moment this PC's own mouse moves, they type here again (and a key no longer takes this PC back while the other cursor is here; moving this PC's mouse still does). Win+Alt+K keeps the keyboard here."));
 
         layout.Controls.Add(Header("Window mirroring"));
         _hideMirror.Checked = working.HideMirroredWindow;
         _udpMirror.Checked = working.UdpMirror;
         layout.Controls.Add(Option(_hideMirror, "Hide a window on this PC while it is mirrored to the other PC. It becomes invisible here, as if it had moved over, and shows again when the mirror stops, when you click where it was, or when you type into it."));
-        layout.Controls.Add(Option(_udpMirror, "Send the mirrored picture over the network when both PCs are on one (Wi-Fi/LAN): 25-30 frames a second instead of Bluetooth's few. Addresses are exchanged automatically; nothing to configure, no firewall rule. Falls back to Bluetooth by itself."));
+        layout.Controls.Add(Option(_udpMirror, "Send the mirrored picture over a network the two PCs share, Wi-Fi or a wired LAN: 25-30 frames a second instead of Bluetooth's few. Nothing to configure. A cable straight between the PCs is always used when it is there, and Bluetooth when nothing else is."));
         _networkAtWork.Checked = working.NetworkAtWork;
-        layout.Controls.Add(Option(_networkAtWork, "Use any network, work ones too (domain networks, eduroam and other public ones). Off: only home networks are used (Windows calls them Private, or you marked them in the tray menu), plus a cable straight between the PCs or Bluetooth, and a work network sees nothing."));
+        // Only means something with the option above on: shown under it, and greyed out without it.
+        var atWork = Option(_networkAtWork, "Also on work and public networks (domain networks, eduroam). Off: only home networks (Windows calls them Private, or you marked them in the tray menu), so a work network never carries the picture.");
+        atWork.Margin = new Padding(22, 0, 0, 3);
+        void SyncAtWork() => atWork.Enabled = _udpMirror.Checked;
+        _udpMirror.CheckedChanged += (_, _) => SyncAtWork();
+        SyncAtWork();
+        layout.Controls.Add(atWork);
         _frameColor.BackColor = working.MirrorFrame;
         _frameColor.Click += (_, _) =>
         {
