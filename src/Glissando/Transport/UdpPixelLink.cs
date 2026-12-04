@@ -96,15 +96,28 @@ internal sealed class UdpPixelLink : IDisposable
         return (uint)(b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]);
     }
 
+    private static bool IsVirtual(NetworkInterface nic)
+    {
+        string d = nic.Description + " " + nic.Name;
+        return d.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) || d.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
+            || d.Contains("Virtual", StringComparison.OrdinalIgnoreCase) || d.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase)
+            || d.Contains("VPN", StringComparison.OrdinalIgnoreCase) || d.Contains("TAP-", StringComparison.OrdinalIgnoreCase)
+            || d.Contains("VMware", StringComparison.OrdinalIgnoreCase) || d.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase)
+            || d.Contains("WireGuard", StringComparison.OrdinalIgnoreCase) || d.Contains("Npcap", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsWired(NetworkInterface nic) => nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
         or NetworkInterfaceType.Ethernet3Megabit or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.FastEthernetFx
         or NetworkInterfaceType.GigabitEthernet;
 
     /// <summary>A network card that is a cable straight to another PC: wired and without a default gateway (an
-    /// office or home network always has one).</summary>
+    /// office or home network always has one). Virtual cards report themselves as Ethernet too and have no
+    /// gateway either -- WSL's Hyper-V switch (vEthernet, 172.x on RS), Bluetooth networking, VPN taps -- and are
+    /// not a cable to anywhere, so they are left out by name.</summary>
     private static bool IsDirectNic(NetworkInterface nic)
     {
         if (!IsWired(nic)) return false;
+        if (IsVirtual(nic)) return false;
         try
         {
             return !nic.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
