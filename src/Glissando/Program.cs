@@ -42,6 +42,15 @@ internal static class Program
                     Thread.Sleep(2000);
                     Host.CursorHider.RestoreAll();
                     return 0;
+                case "--send":
+                    // Explorer's "Send to > Other PC (Glissando)": the running Glissando sends them (Downloads\Glissando there).
+                    var items = args[(i + 1)..];
+                    if (items.Length == 0) { Native.AllocConsole(); Console.WriteLine("--send needs one or more files or folders"); return 1; }
+                    Printing.FileTransfer.QueueForSending(items);
+                    if (!Mutex.TryOpenExisting(InstanceSignals.MutexName, out var runningSend))
+                        MessageBox.Show("Glissando is not running: the files go to the other PC once it runs and the other PC is linked.", "Glissando", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else runningSend.Dispose();
+                    return 0;
                 case "--print":
                     // "Send to", the Explorer menu and scripts: the files go into the print folder, where the running
                     // Glissando sends them to the other PC's printer (or the next one does, once the other PC is
@@ -199,6 +208,7 @@ internal static class Program
 
           --setup     open the settings dialog before starting (if Glissando already runs, opens its settings)
           --exit      stop the running Glissando (for when its tray icon is not there to click)
+          --send <file or folder>...  send them to the other PC (into Downloads\Glissando there)
           --print [--one-sided|--two-sided] <file>...  print PDFs or pictures on the other PC (via the "Glissando print" folder)
           --ble       which PC is the BLE peripheral (auto decides by itself)
           --settings  settings file (default %APPDATA%\Glissando\settings.json)

@@ -50,20 +50,23 @@ internal sealed class PrintReceiver
             if (_jobs.ContainsKey(info.Job)) return;
             Expire();
             Incoming job;
-            if (!_accept() || info.Size > PrintFrames.MaxBytes || info.Chunk > 2048 || !PrintFrames.Printable(info.Name))
+            if (info.IsFile ? info.Size > PrintFrames.MaxFileBytes || info.Chunk > 2048
+                : !_accept() || info.Size > PrintFrames.MaxBytes || info.Chunk > 2048 || !PrintFrames.Printable(info.Name))
             {
                 // Keep a stub that says why, so the sender's PrintCheck gets an answer rather than Unknown.
                 job = new Incoming(info with { Size = 1 })
                 {
                     State = PrintState.Failed,
-                    Message = !_accept() ? $"printing from the other PC is turned off on {Environment.MachineName}"
+                    Message = info.IsFile ? "the file is too big"
+                        : !_accept() ? $"printing from the other PC is turned off on {Environment.MachineName}"
                         : info.Size > PrintFrames.MaxBytes ? "the file is too big"
                         : "only PDF files and pictures can be printed",
                 };
             }
             else job = new Incoming(info);
             _jobs[info.Job] = job;
-            if (job.State == PrintState.Missing) Log.Info($"print job {info.Job:x8} from the other PC: {info.Name}, {info.Size / 1024} kB, printer \"{info.Printer}\"{(info.TwoSided ? ", two-sided" : "")}");
+            if (job.State == PrintState.Missing && info.IsFile) Log.Info($"file {info.Job:x8} from the other PC: {info.Name}, {info.Size / 1024} kB");
+            else if (job.State == PrintState.Missing) Log.Info($"print job {info.Job:x8} from the other PC: {info.Name}, {info.Size / 1024} kB, printer \"{info.Printer}\"{(info.TwoSided ? ", two-sided" : "")}");
         }
     }
 
@@ -117,7 +120,7 @@ internal sealed class PrintReceiver
             }
         }
         _send(answer);
-        if (toPrint != null) _ = Task.Run(() => Print(toPrint));
+        if (toPrint != null) _ = Task.Run(() => toPrint.Info.IsFile ? SaveFile(toPrint) : Print(toPrint));
     }
 
     private async Task Print(Incoming job)
@@ -151,6 +154,30 @@ internal sealed class PrintReceiver
         finally { _printer.Release(); }
         // Tell the sender now rather than at its next PrintCheck.
         _send(PrintFrames.Status(job.Info.Job, job.State, message: job.Message));
+    }
+
+    /// <summary>A whole file of a transfer is here. Raised on a worker thread with its flags, its relative name and
+    /// its bytes; returns where it went (for the sender's status). Throws when it cannot be written.</summary>
+    public Func<PrintBeginInfo, byte[], string>? FileArrived;
+
+    private Task SaveFile(Incoming job)
+    {
+        try
+        {
+            string where = FileArrived?.Invoke(job.Info, job.Data) ?? throw new InvalidOperationException("files cannot be received here");
+            job.Message = where;
+            job.State = PrintState.Printed;
+        }
+        catch (Exception ex)
+        {
+            job.Message = ex.Message;
+            job.State = PrintState.Failed;
+            Log.Warn($"file {job.Info.Job:x8}: {job.Info.Name} could not be saved: {ex.Message}");
+        }
+        _send(PrintFrames.Status(job.Info.Job, job.State, message: job.Message));
+        // Its bytes are written: let them go now rather than when the job expires.
+        lock (_jobs) _jobs[job.Info.Job] = new Incoming(job.Info with { Size = 1 }) { State = job.State, Message = job.Message };
+        return Task.CompletedTask;
     }
 
     /// <summary>Keep the file, under a name of its own, for a week: handy to print again by hand.</summary>

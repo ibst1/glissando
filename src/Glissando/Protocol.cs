@@ -47,6 +47,7 @@ public enum FrameType : byte
     Printers = 36,       // this PC's printers, in chunks, sent when the link is authenticated
     MirrorCarry = 38,    // id(1) on(1): a window dragged over the edge: the viewer's window follows the pointer until on=0
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
+    FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
 }
 
