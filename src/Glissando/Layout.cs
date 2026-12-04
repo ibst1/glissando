@@ -36,6 +36,9 @@ public readonly record struct EdgeSegment(Dir Side, int Fixed, int From, int To,
 /// </summary>
 public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOrigin, Point[]? MineShift = null, Point[]? PeerShift = null)
 {
+    /// <summary>Settings: cross a gap to the other PC's screen straight ahead (see Wormhole). On by default.</summary>
+    public static bool WormholesEnabled { get; set; } = true;
+
     public Point MyShiftAt(int i) => MineShift is { } s && i < s.Length ? s[i] : Point.Empty;
     public Point PeerShiftAt(int i) => PeerShift is { } s && i < s.Length ? s[i] : Point.Empty;
 
@@ -135,7 +138,7 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
                 // Nothing within reach, and none of my own screens in the way: a screen of the other PC straight
                 // ahead across a gap still counts -- a wormhole. Screens drawn by resolution, not physical size,
                 // leave gaps where the real screens touch (LU's 1 beside RS's 1, 2026-12-04).
-                if (hit == null && !blocked && Wormhole(p, d, shift, mineWorld, peer) is (Point wq, int wm))
+                if (hit == null && !blocked && WormholesEnabled && Wormhole(p, d, shift, mineWorld, peer) is (Point wq, int wm))
                 {
                     hit = wq;
                     hitMonitor = wm;
@@ -273,7 +276,7 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
                 foreach (var (a, b) in intervals)
                     if (b > a) yield return new EdgeSegment(d, fixedPos, a, b, shift);
 
-                if (!wormholes) continue;
+                if (!wormholes || !WormholesEnabled) continue;
                 // Wormholes: the rest of the edge, where a screen of the other PC lies straight ahead across a
                 // gap with none of mine nearer (see Wormhole). Sampled along the edge, in 8 px steps.
                 int len = vertical ? r.Height : r.Width, start = vertical ? r.Top : r.Left;
