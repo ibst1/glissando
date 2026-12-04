@@ -2,12 +2,12 @@ namespace Glissando;
 
 /// <summary>
 /// The big number Windows' Display settings shows on each screen under "Identify": one borderless box near the
-/// bottom-left corner of every monitor, gone after a few seconds. The numbers are the ones the Screens tab draws
+/// bottom-left corner of every monitor, gone after six seconds. The numbers are the ones the Screens tab draws
 /// on the tiles. Click-through and never activated, so it does not take focus from whatever is in front.
 /// </summary>
 internal sealed class IdentifyOverlay : Form
 {
-    private const int ShowMs = 3000;
+    private const int ShowMs = 6000;
     private static readonly List<IdentifyOverlay> Open = [];
 
     private readonly string _number;
@@ -25,17 +25,21 @@ internal sealed class IdentifyOverlay : Form
         {
             var b = m.Bounds;
             b.Offset(origin);
-            var overlay = new IdentifyOverlay(m.Label > 0 ? m.Label.ToString() : "?", Environment.MachineName, color);
             // Sized from the monitor itself (physical pixels), so it looks the same on every screen whatever its scaling.
             int side = Math.Clamp(b.Height / 4, 120, 400);
             int margin = side / 6;
+            var at = new Rectangle(b.Left + margin, b.Bottom - margin - side, side, side);
+            // Created where it is shown: made off-screen and moved onto a screen with other scaling than the main one
+            // (the laptop's own panel, number 1 on both PCs), it got a DPI change on the way, and the box never showed
+            // there (2026-12-03).
+            var overlay = new IdentifyOverlay(m.Label > 0 ? m.Label.ToString() : "?", Environment.MachineName, color, at);
             overlay.Show();
-            SetWindowPos(overlay.Handle, HWND_TOPMOST, b.Left + margin, b.Bottom - margin - side, side, side, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(overlay.Handle, HWND_TOPMOST, at.X, at.Y, at.Width, at.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             Log.Info($"identify: screen {m.Label} (DISPLAY{m.Number}) at {b}{(otherPc ? " (asked by the other PC)" : "")}");
         }
     }
 
-    private IdentifyOverlay(string number, string caption, Color color)
+    private IdentifyOverlay(string number, string caption, Color color, Rectangle at)
     {
         _number = number;
         _caption = caption;
@@ -47,7 +51,7 @@ internal sealed class IdentifyOverlay : Form
         AutoScaleMode = AutoScaleMode.None;
         Opacity = 0.92;
         DoubleBuffered = true;
-        Bounds = new Rectangle(-32000, -32000, 10, 10);
+        Bounds = at;
         Open.Add(this);
         var timer = new System.Windows.Forms.Timer { Interval = ShowMs };
         timer.Tick += (_, _) => { timer.Dispose(); Close(); };
@@ -56,6 +60,14 @@ internal sealed class IdentifyOverlay : Form
     }
 
     protected override bool ShowWithoutActivation => true;
+
+    /// <summary>Its size and place are physical pixels of its own screen: a DPI change must not rescale or move it.</summary>
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_DPICHANGED = 0x02E0;
+        if (m.Msg == WM_DPICHANGED) { m.Result = IntPtr.Zero; return; }
+        base.WndProc(ref m);
+    }
 
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private const uint SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;

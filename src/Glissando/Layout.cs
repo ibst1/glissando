@@ -243,6 +243,21 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         return result;
     }
 
+    /// <summary>A placement that can be used as it is: no screen of the other PC on top of one of this PC's, and at
+    /// least one edge where the cursor crosses. Shifts (screens moved on their own) count. True when either side's
+    /// screens are unknown. RS took LU's placement from LU's laptop-alone desk at a new desk where LU had three more
+    /// screens, and LU's screens stood on top of RS's laptop panel (2026-12-03).</summary>
+    public static bool IsUsable(MonitorRect[] mine, MonitorRect[] peer, Point origin, Point[]? mineShift = null, Point[]? peerShift = null)
+    {
+        if (mine.Length == 0 || peer.Length == 0) return true;
+        return !Overlaps(Shift(mine, mineShift), Shift(peer, peerShift), origin)
+            && new Layout(mine, peer, origin, mineShift, peerShift).CrossingSegments().Any();
+    }
+
+    /// <summary>The placement as it is when usable (<see cref="IsUsable"/>); otherwise the nearest one that is.</summary>
+    public static Point MakeUsable(MonitorRect[] mine, MonitorRect[] peer, Point origin, Point[]? mineShift = null, Point[]? peerShift = null) =>
+        IsUsable(mine, peer, origin, mineShift, peerShift) ? origin : Snap(Shift(mine, mineShift), Shift(peer, peerShift), origin);
+
     public static bool Overlaps(MonitorRect[] mine, MonitorRect[] peer, Point origin)
     {
         foreach (var a in mine)
@@ -529,6 +544,47 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         // gone) bring it to the nearest edge.
         if (!Overlaps(newMine, newPeer, carried) && new Layout(newMine, newPeer, carried).CrossingSegments().Any()) return carried;
         return Snap(newMine, newPeer, carried);
+    }
+
+    /// <summary>
+    /// A placement for a desk never seen in this exact form, from a remembered desk where all of today's panels (both
+    /// PCs', by EDID identity) stood - even when they were plugged into the other PC then. The panels stay where they
+    /// physically were, so each PC's panels tell how its coordinates sit in that desk's world, and the two together
+    /// where the other PC stands now. RS and LU at the clinic: the two HP screens moved from LU to RS, and Glissando
+    /// took it for a new desk and placed LU on top of RS's screens (2026-12-03). Every one of today's panels must be
+    /// in the desk, each PC's panels where that PC has them now (relative to each other, within a few pixels), and
+    /// the result usable (<see cref="IsUsable"/>) after at most a small snap. The most recently edited such desk wins; null when there is none.
+    /// </summary>
+    public static (Point Origin, string Key)? PlaceByPanels(IEnumerable<(string Key, Point Origin, string PeerShifts, string MyShifts, long Updated)> desks,
+        MonitorRect[] mine, MonitorRect[] peer)
+    {
+        if (mine.Length == 0 || peer.Length == 0) return null;
+        var now = mine.Concat(peer).ToArray();
+        if (now.Any(m => m.Id == "") || now.Select(m => m.Id).Distinct().Count() != now.Length) return null;
+        const int Slack = 32;
+        foreach (var d in desks.OrderByDescending(d => d.Updated))
+        {
+            if (!TryParseSetupKey(d.Key, out var oldMine, out _, out var oldPeer) || oldPeer.Length == 0) continue;
+            // Where every panel stood in that desk, in its PC's coordinates (screens moved on their own included).
+            var world = new Dictionary<string, Rectangle>(StringComparer.Ordinal);
+            bool ok = true;
+            foreach (var m in Shift(oldMine, ParseShifts(oldMine, d.MyShifts)).Concat(Shift(oldPeer, ParseShifts(oldPeer, d.PeerShifts)).Select(m => m.Offset(d.Origin))))
+                if (m.Id == "" || !world.TryAdd(m.Id, m.Bounds)) { ok = false; break; }
+            if (!ok || now.Any(m => !world.TryGetValue(m.Id, out var w) || w.Size != m.Bounds.Size)) continue;
+            // How far each PC's coordinates are from that world: one move for all of its panels.
+            static Point? Move(MonitorRect[] side, Dictionary<string, Rectangle> world)
+            {
+                // Windows nudges screens a few pixels as they come and go, so the panels rarely agree exactly: the median.
+                var moves = side.Select(m => new Point(world[m.Id].X - m.Bounds.X, world[m.Id].Y - m.Bounds.Y)).ToArray();
+                var d = new Point(moves.Select(p => p.X).Order().ElementAt(moves.Length / 2), moves.Select(p => p.Y).Order().ElementAt(moves.Length / 2));
+                return moves.All(p => Math.Abs(p.X - d.X) <= Slack && Math.Abs(p.Y - d.Y) <= Slack) ? d : null;
+            }
+            if (Move(mine, world) is not Point dMine || Move(peer, world) is not Point dPeer) continue;
+            // A step left by that nudging (a pixel of overlap, a gap) is snapped away; a desk that put them far apart is not this one.
+            var origin = MakeUsable(mine, peer, new Point(dPeer.X - dMine.X, dPeer.Y - dMine.Y));
+            if (Math.Abs(origin.X - (dPeer.X - dMine.X)) <= Slack && Math.Abs(origin.Y - (dPeer.Y - dMine.Y)) <= Slack) return (origin, d.Key);
+        }
+        return null;
     }
 
     /// <summary>Two desks with the same physical screens on this PC and on the same other PC - the same panels

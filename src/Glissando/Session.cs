@@ -214,6 +214,7 @@ public sealed class Session : IDisposable
     private readonly Dictionary<byte, (byte total, byte[]?[] chunks)> _clipIn = [];
     private string _setupKey = "";
     private uint _lastStaleView, _lastOtherDesk;
+    private long _refusedPlacement = -1;
 
     /// <summary>The screen setup changed (start, displays added or removed, the peer's monitors arrived): bring
     /// in the placement remembered for it, or remember the current one for a setup seen for the first time.</summary>
@@ -243,6 +244,14 @@ public sealed class Session : IDisposable
         if (key == _setupKey) return;
         var previous = _setupKey;
         _setupKey = key;
+        // A remembered placement that puts the other PC's screens on top of ours was never right for this desk (one
+        // taken from the other PC before Layout.IsUsable was checked, 2026-12-03): forget it and place afresh.
+        if (_s.Placements.TryGetValue(key, out var remembered) && !Layout.IsUsable(mine, _s.OtherMonitorList, new Point(remembered.PeerX, remembered.PeerY),
+                Layout.ParseShifts(mine, remembered.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, remembered.PeerShifts)))
+        {
+            Log.Info($"screen setup ({why}): the placement remembered for this desk, other PC at ({remembered.PeerX},{remembered.PeerY}), puts its screens on top of this PC's or beside none; forgetting it");
+            _s.Placements.Remove(key);
+        }
         if (_s.RecallPlacement(key, out bool changed))
         {
             Log.Info($"screen setup ({why}): recalled placement, other PC at ({_s.PeerX},{_s.PeerY}){(changed ? "" : " (as now)")}");
@@ -267,12 +276,32 @@ public sealed class Session : IDisposable
             // (2026-10-17).
             bool sameDeskAsBefore = Layout.IsCompleteSetupKey(previous) && Layout.SameScreens(previous, key);
             string? pick = matches.Length == 1 ? matches[0] : borrowed != null && matches.Contains(borrowed) ? borrowed : null;
+            // No remembered desk with these screens on each PC, but one where all of them stood - some plugged into
+            // the other PC then: they have not moved, so neither has the other PC (see Layout.PlaceByPanels).
+            if (pick == null && !sameDeskAsBefore
+                && Layout.PlaceByPanels(_s.Placements.Where(kv => kv.Key != key).Select(kv => (kv.Key, new Point(kv.Value.PeerX, kv.Value.PeerY), kv.Value.PeerShifts, kv.Value.MyShifts, kv.Value.Updated)),
+                    mine, _s.OtherMonitorList) is { } placed)
+            {
+                var (byPanels, fromDesk) = placed;
+                var from = _s.Placements[fromDesk];
+                // As an edit made now: a placement the other PC carried here from another desk must not win over it.
+                _s.PeerX = byPanels.X; _s.PeerY = byPanels.Y; _s.PlacementUpdated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), from.Updated);
+                _s.PeerShifts = ""; _s.MyShifts = "";
+                _s.RememberPlacement(key);
+                try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
+                Log.Info($"screen setup ({why}): new, but every screen here stood at a remembered desk{(from.Name != "" ? $" (\"{from.Name}\")" : "")}: placing the other PC by them, at ({byPanels.X},{byPanels.Y})");
+                RebuildLayout();
+                SettingsChanged?.Invoke();
+                if (Linked) SendHello();
+                return;
+            }
             if (pick != null && !sameDeskAsBefore)
             {
                 var only = _s.Placements[pick];
                 // Same panels, moved (rearranged in Display settings, perhaps from Glissando's own Screens tab): the
                 // other PC still stands beside the panel it stood beside, so carry the placement by that panel.
                 var carriedOrigin = Layout.CarryPlacement(new Point(only.PeerX, only.PeerY), pick, key) ?? new Point(only.PeerX, only.PeerY);
+                carriedOrigin = Layout.MakeUsable(mine, _s.OtherMonitorList, carriedOrigin, Layout.ParseShifts(mine, only.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, only.PeerShifts));
                 _s.PeerX = carriedOrigin.X; _s.PeerY = carriedOrigin.Y; _s.PlacementUpdated = only.Updated;
                 _s.PeerShifts = only.PeerShifts; _s.MyShifts = only.MyShifts;
                 _s.RememberPlacement(key);
@@ -292,6 +321,8 @@ public sealed class Session : IDisposable
                 // over by a screen the two share - or, with none, not filed at all: the docked placement stored
                 // as is under the laptop-alone desk put the other PC at a corner (2026-10-09).
                 Point? carried = Layout.IsCompleteSetupKey(previous) ? Layout.CarryPlacement(new Point(px, py), previous, key) : new Point(px, py);
+                if (carried is Point raw)
+                    carried = Layout.MakeUsable(mine, _s.OtherMonitorList, raw, Layout.ParseShifts(mine, _s.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, _s.PeerShifts));
                 if (carried is not Point c)
                 {
                     // The placement in use is another desk's: start from the default rather than leave its numbers
@@ -1126,12 +1157,34 @@ public sealed class Session : IDisposable
         }
         _lastOtherDesk = 0;
         long ours = ClaimedPlacementUpdated;
-        bool newer = hello.PlacementUpdated > ours;
+        bool newer = hello.PlacementUpdated > ours, claim = false;
         // Nobody has saved a placement yet and the two defaults disagree (both say "the other PC is to my
         // right"): let the PC with the greater name adopt the other's view, so the pair is at least consistent
         // and the cursor can come back. Saving in the settings dialog on either PC replaces this.
         bool tieBreak = !newer && hello.PlacementUpdated == ours && (theirView != myView || hello.PeerShifts != _s.MyShifts || hello.MyShifts != _s.PeerShifts)
             && string.CompareOrdinal(Environment.MachineName, hello.Name) > 0;
+        // A placement that puts the other PC's screens on top of ours (or beside none of them) is not this desk's,
+        // however new: it was carried from a desk with other screens. Keep ours - made usable - and claim it as the
+        // newer edit, so the other PC takes it instead (see Layout.IsUsable).
+        var mineNow = Layout.MyMonitors();
+        if ((newer || tieBreak) && !Layout.IsUsable(mineNow, _s.OtherMonitorList, theirView,
+                Layout.ParseShifts(mineNow, hello.PeerShifts), Layout.ParseShifts(_s.OtherMonitorList, hello.MyShifts)))
+        {
+            var keep = Layout.MakeUsable(mineNow, _s.OtherMonitorList, new Point(_s.PeerX ?? myView.X, _s.PeerY ?? myView.Y),
+                Layout.ParseShifts(mineNow, _s.MyShifts), Layout.ParseShifts(_s.OtherMonitorList, _s.PeerShifts));
+            Log.Info($"{hello.Name} sends a placement that puts its screens on top of this PC's (or beside none): not adopting it; keeping ours, other PC at {keep}");
+            newer = tieBreak = false;
+            if (_refusedPlacement != hello.PlacementUpdated && Layout.IsCompleteSetupKey(_setupKey))
+            {
+                _refusedPlacement = hello.PlacementUpdated;
+                _s.PeerX = keep.X;
+                _s.PeerY = keep.Y;
+                _s.PlacementUpdated = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), hello.PlacementUpdated + 1);
+                _s.RememberPlacement(_setupKey);
+                changed = true;
+                claim = true;
+            }
+        }
         if (newer || tieBreak)
         {
             Log.Info($"adopting placement from {hello.Name}{(tieBreak ? " (tie-break)" : "")}: peer origin at {theirView}");
@@ -1160,6 +1213,7 @@ public sealed class Session : IDisposable
         RebuildLayout();
         try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         SettingsChanged?.Invoke();
+        if (claim && Linked) SendHello();
     }
 
     // ---- sending -----------------------------------------------------------------
