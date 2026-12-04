@@ -91,6 +91,23 @@ public sealed class InputCapture : IDisposable
         }
     }
 
+    // A touch of this PC's own mouse took the keyboard back from the other PC: a palm on the touchpad, or a
+    // nudged mouse, while typing into a mirror on the other PC. The next key then typed here, into the hidden
+    // mirrored window, and showed it again (CytoRegions, 2026-12-04). Only a button, a wheel turn or a real
+    // movement (JitterPx within JitterWindowMs) counts as using this mouse.
+    private const int JitterPx = 24, JitterWindowMs = 400;
+    private Native.POINT _mouseAnchor;
+    private long _mouseAnchorAt;
+    private bool DeliberateLocalMouse(int msg, Native.POINT pt)
+    {
+        if (msg != Native.WM_MOUSEMOVE) return true;
+        long now = Stopwatch.GetTimestamp();
+        if (now - _mouseAnchorAt > Stopwatch.Frequency * JitterWindowMs / 1000) { _mouseAnchor = pt; _mouseAnchorAt = now; return false; }
+        if (Math.Abs(pt.X - _mouseAnchor.X) + Math.Abs(pt.Y - _mouseAnchor.Y) < JitterPx) return false;
+        _mouseAnchorAt = 0;   // used: the next stray move starts a fresh window
+        return true;
+    }
+
     private long _takeBackAllowedAt;
     /// <summary>Ignore take-back briefly (e.g. right after control starts, while the cursor is being placed).</summary>
     public void SuppressTakeBack(int ms) => _takeBackAllowedAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ms / 1000;
@@ -218,8 +235,11 @@ public sealed class InputCapture : IDisposable
             // hand control back so they can use, and re-share, this machine.
             if ((info.flags & Native.LLMHF_INJECTED) == 0)
             {
-                LastLocalMouseTicks = Stopwatch.GetTimestamp();
-                if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
+                if (DeliberateLocalMouse(msg, info.pt))
+                {
+                    LastLocalMouseTicks = Stopwatch.GetTimestamp();
+                    if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
+                }
                 if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
                 if (msg is Native.WM_LBUTTONDOWN or Native.WM_RBUTTONDOWN or Native.WM_MBUTTONDOWN or Native.WM_XBUTTONDOWN)
                     LocalActivity?.Invoke(new Point(info.pt.X, info.pt.Y));
