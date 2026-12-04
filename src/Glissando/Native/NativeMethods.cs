@@ -23,7 +23,7 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);
 
-    public const int VK_J = 0x4A, VK_M = 0x4D;
+    public const int VK_J = 0x4A, VK_M = 0x4D, VK_SHIFT = 0x10, VK_LBUTTON = 0x01;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }

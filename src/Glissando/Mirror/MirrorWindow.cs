@@ -61,10 +61,14 @@ internal sealed class MirrorWindow : Form
         if (!Visible) Show();
     }
 
+    /// <summary>Raised when a carry ends here (the drop, or the 30 s limit): the source sends pictures again.</summary>
+    public event Action? CarryEnded;
+
     /// <summary>The drag ended: stay where dropped, in front and active.</summary>
     public void EndCarry()
     {
         if (_carryTimer == null) return;
+        CarryEnded?.Invoke();
         _carryTimer.Stop();
         _carryTimer.Dispose();
         _carryTimer = null;

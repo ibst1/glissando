@@ -85,7 +85,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _status = new ToolStripMenuItem("Starting") { Enabled = false };
         _lockItem = new ToolStripMenuItem("Lock cursor to this PC") { ShortcutKeyDisplayString = "Ctrl+Alt+L", CheckOnClick = true };
         _lockItem.Click += (_, _) => _session?.SetLocked(_lockItem.Checked);
-        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Ctrl+Alt+M" };
+        _mirrorItem = new ToolStripMenuItem("Mirror the active window to the other PC") { ShortcutKeyDisplayString = "Win+Shift+M" };
         _mirrorItem.Click += (_, _) => StartMirror();
         // Every open window, ticked if mirrored: tick several in one go. The list stays open while ticking.
         _mirrorListItem = new ToolStripMenuItem("Mirror windows");
@@ -176,13 +176,14 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.IdentifyRequested += () => _window.BeginInvoke(() => IdentifyOverlay.ShowAll(otherPc: true));
         _session.MirrorHotkey += () => _window.BeginInvoke(ToggleActiveMirror);
         // A viewer dragged over the edge to the PC it mirrors: the mirror ends, the original shows there again.
-        _session.OwnWindowDraggedOut += h => _window.BeginInvoke(() =>
+        _session.OwnWindowDraggedOut += (h, endsHere) => _window.BeginInvoke(() =>
         {
             Mirror.MirrorReceiver? rx;
             lock (_mirrorRx) rx = _mirrorRx.Values.FirstOrDefault(r => r.WindowHandle == h);
             if (rx == null) return;
-            Log.Info($"mirror of \"{rx.Title}\" dragged back to the PC it comes from: closing it");
-            rx.StopFromViewer();
+            Log.Info($"mirror of \"{rx.Title}\" dragged back to the PC it comes from: it goes on there under the pointer");
+            rx.CloseCarriedHome();
+            _session.CarryHome(rx.Id, endsHere);
         });
         // A drag carried over from the other PC ends where this PC's own mouse lets go.
         _capture.LocalLeftButtonUp += () => _window.BeginInvoke(() =>
@@ -326,7 +327,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         }
     }
 
-    /// <summary>Ctrl+Alt+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
+    /// <summary>Win+Shift+M on this PC's active window: stop mirroring it if it is mirrored; close it if it is a
     /// mirror shown here from the other PC; otherwise start mirroring it.</summary>
     private void ToggleActiveMirror()
     {
@@ -338,7 +339,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         TrackForeground();
         if (_lastRealWindow != fg)
         {
-            _tray.ShowBalloonTip(3000, "Glissando", "Ctrl+Alt+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
+            _tray.ShowBalloonTip(3000, "Glissando", "Win+Shift+M: the active window cannot be mirrored (too small, untitled, or Glissando's own).", ToolTipIcon.Info);
             return;
         }
         StartMirror();

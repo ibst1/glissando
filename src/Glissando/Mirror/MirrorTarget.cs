@@ -124,6 +124,36 @@ internal sealed class MirrorTarget
         });
     }
 
+    /// <summary>A window carried back from the other PC: put it with its title bar under the pointer, in front,
+    /// so the drag goes on with it (the left button, held or pressed right after, grabs the title bar).</summary>
+    internal static void PlaceUnderCursor(IntPtr hwnd)
+    {
+        if (!IsWindow(hwnd) || !GetWindowRect(hwnd, out var r) || !Native.GetCursorPos(out var c)) return;
+        if (IsIconic(hwnd) || IsZoomed(hwnd)) { ShowWindow(hwnd, SW_RESTORE); GetWindowRect(hwnd, out r); }
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        // Into the visible frame's caption, clear of the min/max/close buttons on the right.
+        var vb = WindowCapture.VisibleBounds(hwnd);
+        int inset = vb.IsEmpty ? 8 : vb.Left - r.Left;
+        int x = c.X - inset - Math.Min(160, w / 3), y = c.Y - (vb.IsEmpty ? 0 : vb.Top - r.Top) - 12;
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        ForceForeground(hwnd);
+    }
+
+    /// <summary>Pull a window that is mostly off every screen (left where a drag over the edge took it) back so
+    /// at least its caption shows.</summary>
+    internal static void EnsureOnScreen(IntPtr hwnd)
+    {
+        if (!IsWindow(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, out var r)) return;
+        var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+        var wa = Screen.FromRectangle(rect).WorkingArea;
+        int x = Math.Clamp(r.Left, wa.Left - rect.Width + 160, wa.Right - 160);
+        int y = Math.Clamp(r.Top, wa.Top, wa.Bottom - 80);
+        if (x == r.Left && y == r.Top) return;
+        SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Log.Info($"mirror: window {hwnd:X} was mostly off the screen; moved back to ({x},{y})");
+    }
+
+    private const uint SWP_NOSIZE = 0x1;
     private const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
     private const uint SMTO_ABORTIFHUNG = 0x2;
     [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeoutMs, out IntPtr result);
