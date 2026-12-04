@@ -521,4 +521,43 @@ public class ArrangementToRestoreTests
     {
         Assert.Equal(new Point(-3851, 0), Layout.MakeUsable(RsLab, LuFour, new Point(-3851, 0)));
     }
+
+    // LU's screen 1 beside RS's screen 1, drawn by resolution so a gap lies between them; RS's 4 above LU's 1
+    // (2026-12-04). Mine: one 1920x1080 at the origin. Peer: a 1920x1080 straight to the right, 400 px away,
+    // and one above mine (the ordinary crossing up).
+    private static Layout Gap() => new(
+        [new MonitorRect(new Rectangle(0, 0, 1920, 1080), 1)],
+        [new MonitorRect(new Rectangle(0, 0, 1920, 1080), 1), new MonitorRect(new Rectangle(-2320, -1080, 1920, 1080), 4)],
+        new Point(2320, 0));
+
+    [Fact]
+    public void Wormhole_CrossesAGapToAScreenStraightAhead()
+    {
+        var c = Gap().FindCrossing(new Point(1919, 500), 1, 0);
+        Assert.NotNull(c);
+        Assert.Equal(Dir.Right, c!.Value.Dir);
+        Assert.Equal(new Point(0, 500), c.Value.Target);
+    }
+
+    [Fact]
+    public void Wormhole_OrdinaryCrossingStillWins()
+    {
+        var c = Gap().FindCrossing(new Point(100, 0), 0, -1);
+        Assert.NotNull(c);
+        Assert.Equal(Dir.Up, c!.Value.Dir);
+    }
+
+    [Fact]
+    public void Wormhole_NoScreenStraightAheadStaysAWall()
+    {
+        Assert.Null(Gap().FindCrossing(new Point(0, 500), -1, 0));
+        Assert.Null(Gap().FindCrossing(new Point(500, 1079), 0, 1));
+    }
+
+    [Fact]
+    public void Wormhole_DoesNotMakeAPlacementUsable()
+    {
+        Assert.Contains(Gap().CrossingSegments(), s => s.Side == Dir.Right);
+        Assert.DoesNotContain(Gap().CrossingSegments(wormholes: false), s => s.Side == Dir.Right);
+    }
 }
