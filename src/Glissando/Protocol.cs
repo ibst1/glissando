@@ -45,6 +45,7 @@ public enum FrameType : byte
     PrintCheck = 34,     // the sender asks what is still missing
     PrintStatus = 35,    // the printer answers: missing ranges, printing, printed or failed
     Printers = 36,       // this PC's printers, in chunks, sent when the link is authenticated
+    MirrorHotkey = 37,   // empty: Ctrl+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
 }
 
 public readonly record struct Frame(FrameType Type, byte[] Payload)

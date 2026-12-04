@@ -35,6 +35,9 @@ public sealed class Session : IDisposable
     /// <summary>The other PC asked to see this PC's screen numbers (Identify on its Screens tab). Raised on the
     /// receive thread.</summary>
     public event Action? IdentifyRequested;
+    /// <summary>Ctrl+Alt+M meant for this PC (pressed here, or on the other PC with its keyboard typing here):
+    /// mirror this PC's active window, or stop. Raised on the hook or a receive thread.</summary>
+    public event Action? MirrorHotkey;
 
     /// <summary>The other PC's hello came in another protocol version (until one in ours does).</summary>
     private volatile bool _peerTooOld;
@@ -702,6 +705,17 @@ public sealed class Session : IDisposable
         _capture.LeftRemote += () => { CursorHider.Restore(); StateChanged?.Invoke(); };
         _capture.LockToggleRequested += () => SetLocked(!Locked);
         _capture.JumpRequested += Jump;
+        // The keys go where the keyboard types: to the other PC while it follows the cursor there or while we
+        // control it, so its active window is the one meant.
+        _capture.MirrorToggleRequested += () =>
+        {
+            if (Authenticated && (_capture.ForwardKeys || _capture.Remote))
+            {
+                Log.Info("mirror hotkey: asking the other PC to mirror its active window");
+                Send(new Frame(FrameType.MirrorHotkey, []));
+            }
+            else MirrorHotkey?.Invoke();
+        };
 
         _injector.StateChanged += () =>
         {
@@ -1012,6 +1026,10 @@ public sealed class Session : IDisposable
                 if (Authenticated) IdentifyRequested?.Invoke();
                 break;
 
+            case FrameType.MirrorHotkey:
+                if (Authenticated) { Log.Info($"mirror hotkey from {PeerName}"); MirrorHotkey?.Invoke(); }
+                break;
+
             case FrameType.PrintBegin:
                 if (Authenticated) _printIn.OnBegin(f);
                 break;
@@ -1267,7 +1285,7 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize;
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>
     private void Send(Frame f)

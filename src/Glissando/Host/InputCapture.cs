@@ -22,6 +22,8 @@ public sealed class InputCapture : IDisposable
 
     /// <summary>Ctrl+Alt+J was pressed while local: the user wants to jump to the other PC without crossing an edge.</summary>
     public event Action? JumpRequested;
+    /// <summary>Ctrl+Alt+M: mirror the active window, or stop mirroring it. Raised on the hook thread.</summary>
+    public event Action? MirrorToggleRequested;
 
     /// <summary>The user touched this PC's own mouse/keyboard while it was being controlled: take control back.</summary>
     public event Action? LocalInputWhileControlled;
@@ -329,9 +331,11 @@ public sealed class InputCapture : IDisposable
             // While the keys are going to the other PC, a held Ctrl or Alt was swallowed and sent there, so
             // Windows here does not know it is down; ask the typed-keys set too, or Ctrl+Alt+L -- the very way
             // to bring the keyboard home -- can never fire (2026-09-29).
-            if (!up && info.vkCode is Native.VK_L or Native.VK_J && LocalHotkeyModifiers())
+            if (!up && info.vkCode is Native.VK_L or Native.VK_J or Native.VK_M && LocalHotkeyModifiers())
             {
-                if (info.vkCode == Native.VK_L) LockToggleRequested?.Invoke(); else JumpRequested?.Invoke();
+                if (info.vkCode == Native.VK_L) LockToggleRequested?.Invoke();
+                else if (info.vkCode == Native.VK_J) JumpRequested?.Invoke();
+                else MirrorToggleRequested?.Invoke();
                 return 1;
             }
             if (!up && (info.flags & Native.LLKHF_INJECTED) == 0)
@@ -384,6 +388,12 @@ public sealed class InputCapture : IDisposable
             Log.Info("lock hotkey while remote: leaving remote and locking");
             LeaveRemote(null);
             LockToggleRequested?.Invoke();
+            return 1;
+        }
+        if (!up && info.vkCode == Native.VK_M && LCtrlDown() && AltDown())
+        {
+            // Controlling the other PC: its active window is the one meant; the session asks it to mirror that.
+            MirrorToggleRequested?.Invoke();
             return 1;
         }
         if (!up && info.vkCode == Native.VK_J && LCtrlDown() && AltDown())
