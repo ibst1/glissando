@@ -30,6 +30,16 @@ class Restarter : BroadcastReceiver() {
 
         fun component(ctx: Context) = ComponentName(ctx, GlissandoService::class.java).flattenToString()
 
+        /** Some banking apps (BankID among them) refuse while an accessibility service from outside the Play Store
+         *  is even installed, on or off. During the pause the service component is disabled, so it is not listed. */
+        fun hideService(ctx: Context, hide: Boolean) {
+            try {
+                ctx.packageManager.setComponentEnabledSetting(ComponentName(ctx, GlissandoService::class.java),
+                    if (hide) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    PackageManager.DONT_KILL_APP)
+            } catch (e: Exception) { Log.w(TAG, "hide service: ${e.message}") }
+        }
+
         fun canSwitchOn(ctx: Context) =
             ctx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
@@ -42,6 +52,7 @@ class Restarter : BroadcastReceiver() {
 
         /** Switch the service on, if allowed. True when it was written. */
         fun switchOn(ctx: Context): Boolean {
+            hideService(ctx, false)
             if (!canSwitchOn(ctx)) return false
             return try {
                 val cr = ctx.contentResolver

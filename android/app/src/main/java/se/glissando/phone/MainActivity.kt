@@ -120,6 +120,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Opening Glissando means it is wanted: make sure the service is listed under Tillgänglighet again.
+        Restarter.hideService(this, false)
         Status.listener = { t -> runOnUiThread { status.text = t } }
         status.text = Status.text
         refresh()

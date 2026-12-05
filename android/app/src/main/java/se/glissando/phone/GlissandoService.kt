@@ -72,7 +72,7 @@ class GlissandoService : AccessibilityService() {
             pausedFor = front
             Prefs.setPausedForBankId(this, true)
             Restarter.schedule(this)
-            main.post { disableSelf() }
+            main.post { disableSelf(); Restarter.hideService(this, true) }
             return
         }
         Prefs.setPausedForBankId(this, false)
@@ -111,7 +111,7 @@ class GlissandoService : AccessibilityService() {
             android.widget.Toast.makeText(this, "Glissando är avstängd så att BankID fungerar. $back", android.widget.Toast.LENGTH_LONG).show()
         } catch (e: Exception) { Log.w(TAG, "toast: ${e.message}") }
         // Give the goodbye a moment to leave over Bluetooth before everything is torn down.
-        main.postDelayed({ disableSelf() }, 150)
+        main.postDelayed({ disableSelf(); Restarter.hideService(this, true) }, 150)
     }
 
     /** Off by hand (the Quick Settings tile): pointer home, goodbye, and no restart. */
