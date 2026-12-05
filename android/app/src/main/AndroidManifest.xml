@@ -27,6 +27,17 @@
         <receiver android:name=".Restarter" android:exported="false" />
 
         <service
+            android:name=".GlissandoTile"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_mylocation"
+            android:label="Glissando"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".GlissandoService"
             android:exported="true"
             android:label="Glissando"

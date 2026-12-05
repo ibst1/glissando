@@ -150,6 +150,7 @@ class MainActivity : Activity() {
         else
             "Automatisk påslagning: inte tillåten än. Android låter bara en app slå på sin egen tillgänglighetstjänst om den " +
             "fått rätten via adb från en dator, en gång:\n  adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS\n" +
-            "Utan den får du i stället en notis efter en minut som tar dig till Tillgänglighet."
+            "Utan den får du i stället en notis efter en minut som tar dig till Tillgänglighet. " +
+            "Samma rätt låter rutan Glissando i snabbinställningarna (dra ner från skärmens överkant, pennan, lägg till) slå på tjänsten direkt."
     }
 }

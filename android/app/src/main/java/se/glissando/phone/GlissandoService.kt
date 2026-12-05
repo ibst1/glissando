@@ -76,6 +76,7 @@ class GlissandoService : AccessibilityService() {
             return
         }
         Prefs.setPausedForBankId(this, false)
+        GlissandoTile.update(this)
         pointer = PointerOverlay(this)
         restartLink()
         main.postDelayed(watchdog, 500)
@@ -113,10 +114,23 @@ class GlissandoService : AccessibilityService() {
         main.postDelayed({ disableSelf() }, 150)
     }
 
+    /** Off by hand (the Quick Settings tile): pointer home, goodbye, and no restart. */
+    fun switchOff() {
+        Prefs.setPausedForBankId(this, false)
+        if (active && authenticated) {
+            val along = if (homeDir == Dir.LEFT || homeDir == Dir.RIGHT) y / (h - 1) else x / (w - 1)
+            send(FrameType.PHONE_RETURN, Frame.u16Bytes((along.coerceIn(0f, 1f) * 65535).toInt()) + byteArrayOf(homeDir.toByte()))
+        }
+        if (authenticated) send(FrameType.BYE)
+        leave()
+        main.postDelayed({ disableSelf() }, 150)
+    }
+
     override fun onDestroy() {
         instance = null
         stopLink()
         if (::pointer.isInitialized) pointer.hide()
+        GlissandoTile.update(this)
         Status.set(if (pausedFor != null) (if (Restarter.canSwitchOn(this)) "avstängd för BankID, slås på igen om en minut" else "avstängd för BankID: slå på igen under Tillgänglighet") else "tjänsten är avstängd")
         super.onDestroy()
     }
