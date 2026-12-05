@@ -49,10 +49,11 @@ public enum FrameType : byte
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
-    PhoneHello = 40,     // version(1)=1 nonce(16) [from the phone: width(u16) height(u16)] name(UTF-8); answered with HelloAck
-    PhoneEnter = 41,     // along(u16, 0..65535 along the phone's edge) dir(1): this PC's cursor went over to the phone
-    PhoneReturn = 42,    // along(u16) dir(1): the phone's pointer went back over its edge toward this PC
-    PhoneKey = 43,       // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) + the typed text (UTF-8)
+    // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
+    PhoneHello = 60,     // version(1)=1 nonce(16) [from the phone: width(u16) height(u16)] name(UTF-8); answered with HelloAck
+    PhoneEnter = 61,     // along(u16, 0..65535 along the phone's edge) dir(1): this PC's cursor went over to the phone
+    PhoneReturn = 62,    // along(u16) dir(1): the phone's pointer went back over its edge toward this PC
+    PhoneKey = 63,        // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) + the typed text (UTF-8)
 }
 
 public readonly record struct Frame(FrameType Type, byte[] Payload)

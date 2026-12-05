@@ -19,10 +19,10 @@ object FrameType {
     const val PONG = 12
     const val CONTROL_ALIVE = 15
     const val BYE = 25
-    const val PHONE_HELLO = 40    // version(1) nonce(16) [phone: width(u16) height(u16)] name(UTF-8)
-    const val PHONE_ENTER = 41    // along(u16: 0..65535 along the edge) dir(1: the PC cursor's travel direction)
-    const val PHONE_RETURN = 42   // along(u16) dir(1: the travel direction back toward the PC)
-    const val PHONE_KEY = 43      // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) text(UTF-8)
+    const val PHONE_HELLO = 60    // version(1) nonce(16) [phone: width(u16) height(u16)] name(UTF-8)
+    const val PHONE_ENTER = 61    // along(u16: 0..65535 along the edge) dir(1: the PC cursor's travel direction)
+    const val PHONE_RETURN = 62   // along(u16) dir(1: the travel direction back toward the PC)
+    const val PHONE_KEY = 63      // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) text(UTF-8)
 }
 
 /** Travel directions, as Glissando's Dir enum. */
