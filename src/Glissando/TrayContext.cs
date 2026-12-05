@@ -68,6 +68,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorItem;
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
+    private readonly ToolStripMenuItem _phoneItem;
+    private Phone.PhoneLink? _phone;
     private readonly Printing.PrintFolder _printFolder;
     private readonly System.Threading.Timer _outboxWatch;
     private int _filesSent;
@@ -139,6 +141,9 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _mirrorListItem.DropDownOpening += (_, _) => RebuildMirrorList();
         _mirrorListItem.DropDown.Closing += (_, e) => { if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true; };
         _printItem = new ToolStripMenuItem("Print on the other PC");
+        _phoneItem = new ToolStripMenuItem("Phone");
+        _phoneItem.DropDownItems.Add(new ToolStripMenuItem("(none)") { Enabled = false });   // so the arrow shows
+        _phoneItem.DropDownOpening += (_, _) => RebuildPhoneMenu();
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
         var menu = _menu = new ContextMenuStrip();
@@ -152,6 +157,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(_mirrorListItem);
         menu.Items.Add(_printItem);
         menu.Items.Add("Send files to the other PC...", null, (_, _) => SendFilesDialog());
+        menu.Items.Add(_phoneItem);
         _networkSeparator = new ToolStripSeparator { Visible = false };
         menu.Items.Add(_networkSeparator);
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
@@ -309,6 +315,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         Microsoft.Win32.SystemEvents.SessionSwitch += _sessionHandler;
 
         _session.Start();
+        StartPhone();
         UpdateTray();
     }
 
@@ -832,6 +839,71 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.ApplySettings();
     }
 
+    // ---- the phone (Glissando's Android app) ----
+
+    private void StartPhone()
+    {
+        _phone?.Dispose();
+        _phone = null;
+        _capture.CanEnterPhone = null;
+        if (!_settings.PhoneEnabled) return;
+        var phone = _phone = new Phone.PhoneLink(_settings, _capture);
+        _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
+        phone.StateChanged += () => _window.BeginInvoke(() =>
+        {
+            if (_phoneItem.DropDown.Visible) RebuildPhoneMenu();
+        });
+        phone.Start();
+    }
+
+    private void RebuildPhoneMenu()
+    {
+        foreach (ToolStripItem old in _phoneItem.DropDownItems.Cast<ToolStripItem>().ToList()) old.Dispose();
+        _phoneItem.DropDownItems.Clear();
+        var items = _phoneItem.DropDownItems;
+        items.Add(new ToolStripMenuItem(_phone?.Describe() ?? "Phone: off") { Enabled = false });
+        var use = new ToolStripMenuItem("Use a phone with Glissando's Android app") { Checked = _settings.PhoneEnabled };
+        use.Click += (_, _) =>
+        {
+            _settings.PhoneEnabled = !_settings.PhoneEnabled;
+            try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
+            Log.Info($"phone {(_settings.PhoneEnabled ? "on" : "off")}");
+            StartPhone();
+        };
+        items.Add(use);
+        items.Add(new ToolStripSeparator());
+        items.Add(new ToolStripMenuItem("The phone lies:") { Enabled = false });
+        var screens = _capture.Layout.Mine.OrderBy(m => m.Shown != 0 ? m.Shown : m.Number).ToArray();
+        (Dir dir, string word)[] sides = [(Dir.Right, "right of"), (Dir.Left, "left of"), (Dir.Up, "above"), (Dir.Down, "below")];
+        foreach (var (dir, word) in sides)
+        {
+            if (screens.Length > 1)
+            {
+                var any = new ToolStripMenuItem($"  {char.ToUpper(word[0])}{word[1..]} the screens (outer edge)") { Checked = _settings.PhoneEdge == dir && _settings.PhoneMonitor == 0 };
+                any.Click += (_, _) => SetPhonePlace(dir, 0);
+                items.Add(any);
+            }
+            foreach (var m in screens)
+            {
+                int shown = m.Shown != 0 ? m.Shown : m.Number;
+                var it = new ToolStripMenuItem($"  {char.ToUpper(word[0])}{word[1..]} screen {shown}")
+                {
+                    Checked = _settings.PhoneEdge == dir && (_settings.PhoneMonitor == m.Number || (screens.Length == 1 && _settings.PhoneMonitor == 0)),
+                };
+                it.Click += (_, _) => SetPhonePlace(dir, m.Number);
+                items.Add(it);
+            }
+        }
+    }
+
+    private void SetPhonePlace(Dir edge, int monitor)
+    {
+        _settings.PhoneEdge = edge;
+        _settings.PhoneMonitor = monitor;
+        try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
+        Log.Info($"phone placed: {edge} of screen {(monitor == 0 ? "(any)" : monitor.ToString())}");
+    }
+
     private static void OpenPath(string path)
     {
         try
@@ -866,6 +938,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             InstanceSignals.Dispose();
             CloseAllMirrorReceivers();
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            _phone?.Dispose();
             _session.Dispose();
             _capture.Dispose();
             // One exit took 44 s with nothing logged (2026-09-15); say how long the teardown took.

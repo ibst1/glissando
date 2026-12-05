@@ -137,6 +137,24 @@ Glissando.exe --ble connect --console pin the Bluetooth role, show the log
   need raw touchpad-HID parsing and two-finger gesture detection on the
   controlling side).
 
+## A phone as one more screen (Android, experimental)
+
+An Android phone (8.0 or later) can sit at an edge of one PC's screens like a small third screen. The phone runs
+Glissando's own app (`android/`; every push builds it, and the APK is attached to a pre-release named
+`android-0.1.<n>`). On the phone: install the APK, type the same passphrase, grant Bluetooth, and switch the app
+on under Accessibility (a sideloaded app first needs *Allow restricted settings* in its App info, behind the
+three-dot menu). On the PC: tray menu, *Phone*, tick *Use a phone* and choose which screen edge it lies at.
+
+Push the cursor over that edge and a pointer appears on the phone. A click is a tap, holding is a long press,
+press-drag-release is a swipe (replayed on release), the wheel scrolls, right-click and Esc are Back, middle-click
+and the Windows key are Home. Keys type into the phone's focused field as the PC's keyboard layout makes them
+(å, ä, ö, AltGr), with Backspace, arrows, Enter and Ctrl+A/C/X/V; on Android 13+ through the accessibility
+service's own input connection, before that by editing the field's text. Push the pointer back over the
+phone's edge facing the PC, or press Ctrl+Alt+Esc, to come back.
+
+The phone talks to that PC only, over its own BLE service, sealed with the passphrase like the PC-to-PC link.
+For now it is driven by that PC's own mouse; going PC, other PC, phone in one sweep is not done yet.
+
 ## Mirroring a window
 
 Sometimes you do not want to move over to the other PC, only to see and use one

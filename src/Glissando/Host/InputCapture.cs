@@ -14,6 +14,31 @@ namespace Glissando.Host;
 public sealed class InputCapture : IDisposable
 {
     public event Action<Frame>? Output;
+
+    /// <summary>Frames for the phone (Android app) while the cursor is over there instead of on the other PC.</summary>
+    public event Action<Frame>? PhoneOutput;
+
+    /// <summary>True while remote mode drives the phone rather than the other PC (see <see cref="Remote"/>).</summary>
+    public volatile bool ToPhone;
+
+    /// <summary>Remote, and the other PC is the one being driven.</summary>
+    public bool RemotePeer => Remote && !ToPhone;
+
+    /// <summary>Remote, and the phone is the one being driven.</summary>
+    public bool RemotePhone => Remote && ToPhone;
+
+    /// <summary>The cursor at this point (my coordinates) moving by (dx, dy) goes over to the phone: where, as a
+    /// Crossing whose Target.X is the position along the phone's edge (0..65535). Null = no phone there.</summary>
+    public Func<Point, int, int, Crossing?>? PhoneCrossing { get; set; }
+
+    /// <summary>The phone is linked and may be driven now.</summary>
+    public Func<bool>? CanEnterPhone { get; set; }
+
+    /// <summary>Remote-mode frames go to whichever machine is being driven.</summary>
+    private void Emit(Frame f)
+    {
+        if (ToPhone) PhoneOutput?.Invoke(f); else Output?.Invoke(f);
+    }
     public event Action? EnteredRemote;
     /// <summary>A button pressed here before crossing was released while the cursor is on the other PC (the
     /// end of a window dragged over the edge). Raised on the hook thread.</summary>
@@ -37,7 +62,7 @@ public sealed class InputCapture : IDisposable
             _localButtonsDown.Remove(b);
             _sharedButtons.Add(b);
             _buttonsDown.Add(b);
-            Output?.Invoke(Frame.MouseButton(b, true));
+            Emit(Frame.MouseButton(b, true));
         }
     }
     public event Action? LeftRemote;
@@ -244,7 +269,16 @@ public sealed class InputCapture : IDisposable
     public void Release() => LeaveRemote(null);
 
     /// <summary>The other PC reports its cursor crossed back toward us.</summary>
-    public void OnReturnEdge(Crossing c) => LeaveRemote(c);
+    public void OnReturnEdge(Crossing c) { if (!ToPhone) LeaveRemote(c); }
+
+    /// <summary>Stop driving the other PC (it went away, or it took control); driving the phone goes on.</summary>
+    public void ReleasePeer() { if (Remote && !ToPhone) LeaveRemote(null); }
+
+    /// <summary>Stop driving the phone (it went away); driving the other PC goes on.</summary>
+    public void ReleasePhone() { if (Remote && ToPhone) LeaveRemote(null); }
+
+    /// <summary>The phone's pointer went back over its edge toward this PC, arriving at <paramref name="c"/>.</summary>
+    public void OnPhoneReturn(Crossing c) { if (Remote && ToPhone) LeaveRemote(c); }
 
     private Point ToLocal(Native.POINT p) => new(p.X - _screen.X, p.Y - _screen.Y);
     private Point ToScreen(Point p) => new(p.X + _screen.X, p.Y + _screen.Y);
@@ -296,7 +330,7 @@ public sealed class InputCapture : IDisposable
                 if (_sharedButtons.Remove(lb))
                 {
                     _buttonsDown.Remove(lb);
-                    Output?.Invoke(Frame.MouseButton(lb, false));
+                    Emit(Frame.MouseButton(lb, false));
                     return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
                 }
                 else if (_localButtonsDown.Remove(lb))
@@ -347,7 +381,7 @@ public sealed class InputCapture : IDisposable
     private void Button(byte button, bool down)
     {
         lock (_modeGate) { if (down) _buttonsDown.Add(button); else _buttonsDown.Remove(button); }
-        Output?.Invoke(Frame.MouseButton(button, down));
+        Emit(Frame.MouseButton(button, down));
     }
 
     private IntPtr KeyHook(int nCode, IntPtr wParam, IntPtr lParam)
@@ -437,8 +471,8 @@ public sealed class InputCapture : IDisposable
         {
             Log.Info("lock hotkey while remote: leaving remote and locking");
             // The Win and Alt downs went to the other PC; a dummy key keeps its Start menu and menu bar shut.
-            Output?.Invoke(Frame.Key(0xE8, 0, false, false));
-            Output?.Invoke(Frame.Key(0xE8, 0, true, false));
+            Emit(Frame.Key(0xE8, 0, false, false));
+            Emit(Frame.Key(0xE8, 0, true, false));
             LeaveRemote(null);
             LockToggleRequested?.Invoke();
             return 1;
@@ -447,8 +481,8 @@ public sealed class InputCapture : IDisposable
         {
             // Controlling the other PC: its active window is the one meant; the session asks it to mirror that.
             // The Win and Alt downs went there; a dummy key keeps its Start menu and menu bar shut when they go up.
-            Output?.Invoke(Frame.Key(0xE8, 0, false, false));
-            Output?.Invoke(Frame.Key(0xE8, 0, true, false));
+            Emit(Frame.Key(0xE8, 0, false, false));
+            Emit(Frame.Key(0xE8, 0, true, false));
             MirrorToggleRequested?.Invoke();
             return 1;
         }
@@ -465,7 +499,7 @@ public sealed class InputCapture : IDisposable
         // modifier (Shift while arrowing, Ctrl while typing) alive across a dropped packet on the lossy link,
         // and for an ordinary key it produces hold-to-repeat on the other PC.
         if (KeyLog) Log.Info($"fwd key vk=0x{info.vkCode:X2} {(up ? "up  " : "down")} ext={ext} scan=0x{info.scanCode:X2}");
-        Output?.Invoke(Frame.Key(key.Item1, key.Item2, up, ext));
+        Emit(Frame.Key(key.Item1, key.Item2, up, ext));
         return 1;
     }
 
@@ -475,7 +509,7 @@ public sealed class InputCapture : IDisposable
     {
         if (!Remote) return;
         if (KeyLog) Log.Info($"catcher wheel delta={delta} horizontal={horizontal}");
-        Output?.Invoke(Frame.MouseWheel(delta, horizontal));
+        Emit(Frame.MouseWheel(delta, horizontal));
     }
 
     /// <summary>Log every key forwarded and applied, to diagnose lost keystrokes. Enable with --keylog.</summary>
@@ -567,7 +601,7 @@ public sealed class InputCapture : IDisposable
         if ((buttonFlags & (Native.RI_MOUSE_WHEEL | Native.RI_MOUSE_HWHEEL)) != 0 && Remote && !ours)
         {
             short delta = unchecked((short)BinaryPrimitives.ReadUInt16LittleEndian(_rawBuf.AsSpan(m + 6)));
-            Output?.Invoke(Frame.MouseWheel(delta, (buttonFlags & Native.RI_MOUSE_HWHEEL) != 0));
+            Emit(Frame.MouseWheel(delta, (buttonFlags & Native.RI_MOUSE_HWHEEL) != 0));
         }
 
         int dx = BinaryPrimitives.ReadInt32LittleEndian(_rawBuf.AsSpan(m + 12));
@@ -576,7 +610,7 @@ public sealed class InputCapture : IDisposable
         if (!Remote) { TryCross(dx, dy); return; }
         if (ours) return; // the mirror's own move on this PC, not the user's hand on the mouse
         Interlocked.Increment(ref MovesForwarded);
-        Output?.Invoke(Frame.MouseMove(dx, dy));
+        Emit(Frame.MouseMove(dx, dy));
     }
 
     /// <summary>
@@ -587,9 +621,11 @@ public sealed class InputCapture : IDisposable
     private void TryCross(int dx, int dy)
     {
         if (Remote || Stopwatch.GetTimestamp() < _ignoreEdgeUntil) return;
-        if (!(CanEnter?.Invoke() ?? false)) return;
         if (!Native.GetCursorPos(out var cur)) return;
-        if (Layout.FindCrossing(ToLocal(cur), dx, dy) is Crossing c) EnterRemote(c);
+        var at = ToLocal(cur);
+        if ((CanEnter?.Invoke() ?? false) && Layout.FindCrossing(at, dx, dy) is Crossing c) { EnterRemote(c); return; }
+        // The other PC's edge wins where both would fit; elsewhere an outer edge may lead to the phone.
+        if ((CanEnterPhone?.Invoke() ?? false) && PhoneCrossing?.Invoke(at, dx, dy) is Crossing pc) EnterRemote(pc, phone: true);
     }
 
     /// <summary>Mouse-move frames produced while remote (diagnostics).</summary>
@@ -604,17 +640,18 @@ public sealed class InputCapture : IDisposable
         EnterRemote(c);
     }
 
-    private void EnterRemote(Crossing c)
+    private void EnterRemote(Crossing c, bool phone = false)
     {
         lock (_modeGate)
         {
             if (Remote || Stopwatch.GetTimestamp() < _ignoreEdgeUntil) return;
+            ToPhone = phone;
             Remote = true;
             RaiseRemoteSignal();
             _keysDown.Clear();
             _buttonsDown.Clear();
-            Log.Info($"entering remote: {c.Dir} -> peer {c.Target}");
-            Output?.Invoke(Frame.Enter(c));
+            Log.Info(phone ? $"entering the phone: {c.Dir} at {c.Target.X * 100 / 65535}% along its edge" : $"entering remote: {c.Dir} -> peer {c.Target}");
+            Emit(Frame.Enter(c));
         }
         EnteredRemote?.Invoke();
     }
@@ -629,6 +666,7 @@ public sealed class InputCapture : IDisposable
             Remote = false;
             if (!_forwardKeys) ClearRemoteSignal(); // the keyboard may still be going to the other PC
             LeaveRemoteCore(back);
+            ToPhone = false;
         }
         Log.Info("left remote");
         LeftRemote?.Invoke();
@@ -636,12 +674,12 @@ public sealed class InputCapture : IDisposable
 
     private void LeaveRemoteCore(Crossing? back)
     {
-        foreach (var k in _keysDown.ToArray()) Output?.Invoke(Frame.Key(k.vk, k.scan, true, k.ext));
-        foreach (var b in _buttonsDown.ToArray()) Output?.Invoke(Frame.MouseButton(b, false));
+        foreach (var k in _keysDown.ToArray()) Emit(Frame.Key(k.vk, k.scan, true, k.ext));
+        foreach (var b in _buttonsDown.ToArray()) Emit(Frame.MouseButton(b, false));
         _keysDown.Clear();
         _buttonsDown.Clear();
         _sharedButtons.Clear();   // released on the other PC just above; here Windows holds it and lets it go itself
-        Output?.Invoke(Frame.Leave());
+        Emit(Frame.Leave());
 
         // Land a few pixels inside the edge so the cursor does not cross straight back.
         const int inset = 3;
