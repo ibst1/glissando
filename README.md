@@ -153,7 +153,7 @@ service's own input connection, before that by editing the field's text. Push th
 phone's edge facing the PC, or press Ctrl+Alt+Esc, to come back.
 
 The phone talks to that PC only, over its own BLE service, sealed with the passphrase like the PC-to-PC link.
-For now it is driven by that PC's own mouse; going PC, other PC, phone in one sweep is not done yet.
+Either PC's mouse reaches it: driving the other PC, push on over the phone's edge there, and the other PC relays mouse and keys to the phone until its pointer comes back.
 
 ## Mirroring a window
 
