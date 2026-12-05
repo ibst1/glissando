@@ -5,6 +5,21 @@ public sealed class InputInjector
 {
     /// <summary>Raised when the cursor left one of our monitors toward the other PC.</summary>
     public event Action<Crossing>? ReturnEdgeHit;
+
+    /// <summary>The other PC drives this one and pushes the cursor over the phone's edge: from then on its mouse and
+    /// keys are relayed to the phone (as frames for PhoneLink) instead of applied here, until the phone's pointer comes
+    /// back (EndRelay) or control ends. The other PC knows nothing of it: it still controls this PC.</summary>
+    public event Action<Frame>? PhoneOutput;
+
+    /// <summary>Where the cursor at a point (my coordinates) moving by (dx, dy) goes over to the phone; see
+    /// InputCapture.PhoneCrossing.</summary>
+    public Func<Point, int, int, Crossing?>? PhoneCrossing { get; set; }
+
+    /// <summary>The phone is linked and may be driven now.</summary>
+    public Func<bool>? CanRelayToPhone { get; set; }
+
+    /// <summary>True while the other PC's input is relayed to the phone.</summary>
+    public volatile bool Relaying;
     /// <summary>The cursor is leaving for the other PC with the left button held through us: the window being
     /// dragged, if any, read before the button is let go (which ends Windows' move loop). Under _gate.</summary>
     public event Action<IntPtr>? LeavingWithDrag;
@@ -207,6 +222,22 @@ public sealed class InputInjector
                 }
                 return;
             }
+            if (Relaying)
+            {
+                switch (f.Type)
+                {
+                    case FrameType.MouseMove:
+                    case FrameType.MouseButton:
+                    case FrameType.MouseWheel:
+                    case FrameType.Key:
+                        PhoneOutput?.Invoke(f);
+                        return;
+                    case FrameType.Enter:
+                    case FrameType.Leave:
+                        StopRelay();   // and go on below
+                        break;
+                }
+            }
             switch (f.Type)
             {
                 case FrameType.Enter: if (f.ReadCrossing() is Crossing c) Enter(c); break;
@@ -228,7 +259,8 @@ public sealed class InputInjector
     public void ApplyTypedKey(Frame f)
     {
         lock (_gate)
-            if (f.Payload.Length >= 5) Key(f.U16(0), f.U16(2), (f.Payload[4] & 1) != 0, (f.Payload[4] & 2) != 0);
+            if (Relaying) PhoneOutput?.Invoke(new Frame(FrameType.Key, f.Payload));
+            else if (f.Payload.Length >= 5) Key(f.U16(0), f.U16(2), (f.Payload[4] & 1) != 0, (f.Payload[4] & 2) != 0);
     }
 
     /// <summary>Refresh the "peer is still controlling us" clock (Enter and each ControlAlive heartbeat).</summary>
@@ -275,7 +307,12 @@ public sealed class InputInjector
             if (!Layout.NearCrossingEdge(p, ArmMargin)) _returnArmed = true;
             return;
         }
-        if (Layout.FindCrossing(p, dx, dy) is not Crossing back) return;
+        if (Layout.FindCrossing(p, dx, dy) is not Crossing back)
+        {
+            // Not back to the other PC: on over to the phone, if one lies at this edge.
+            if ((CanRelayToPhone?.Invoke() ?? false) && PhoneCrossing?.Invoke(p, dx, dy) is Crossing toPhone) StartRelay(toPhone);
+            return;
+        }
         _pendX = _pendY = 0;   // the rest of this movement belongs to the other PC now
         if (_buttonsDown.Contains(1) && Mirror.WindowCapture.DraggedWindow() is var dragged && dragged != IntPtr.Zero)
             LeavingWithDrag?.Invoke(dragged);
@@ -283,6 +320,48 @@ public sealed class InputInjector
         _returnArmed = false;
         SetActive(false);
         ReturnEdgeHit?.Invoke(back);
+    }
+
+    private void StartRelay(Crossing toPhone)
+    {
+        _pendX = _pendY = 0;
+        // What the other PC holds goes up here; the phone gets its own presses from now on.
+        ReleaseAll();
+        Relaying = true;
+        Log.Info($"relaying the other PC's input to the phone: {toPhone.Dir} at {toPhone.Target.X * 100 / 65535}% along its edge");
+        PhoneOutput?.Invoke(Frame.Enter(toPhone));
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>Stop relaying (control ended, the phone went away): the phone lets go of whatever it holds.</summary>
+    private void StopRelay()
+    {
+        if (!Relaying) return;
+        Relaying = false;
+        PhoneOutput?.Invoke(Frame.Leave());
+        Log.Info("no longer relaying to the phone");
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>The phone's pointer came back over its edge while relaying: the other PC's moves drive this PC's
+    /// cursor again, from <paramref name="back"/> (null = the phone went away; the cursor stays where it is).</summary>
+    public void EndRelay(Crossing? back)
+    {
+        lock (_gate)
+        {
+            if (!Relaying) return;
+            Relaying = false;
+            _pendX = _pendY = 0;
+            if (back is Crossing c)
+            {
+                _screen = Layout.MyVirtualScreen();
+                var p = Layout.ClampIntoMonitor(c.Target, Layout.Add(c.Target, Layout.Unit(c.Dir), 6));
+                Native.MoveCursorAbsolute(p.X + _screen.X, p.Y + _screen.Y);
+            }
+            _returnArmed = false;
+            Log.Info("the phone's pointer came back: applying the other PC's input here again");
+        }
+        StateChanged?.Invoke();
     }
 
     private void Button(byte button, bool down)
@@ -384,6 +463,7 @@ public sealed class InputInjector
 
     private void SetActive(bool v)
     {
+        if (!v) StopRelay();
         if (Active == v) return;
         Active = v;
         Log.Info(v ? "being controlled" : "no longer controlled");
