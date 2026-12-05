@@ -41,6 +41,7 @@ class GlissandoService : AccessibilityService() {
     private var authenticated = false
     private var pcName = ""
     private var lastFromPc = 0L
+    private var lastHello = 0L
 
     // control
     private var active = false
@@ -127,6 +128,7 @@ class GlissandoService : AccessibilityService() {
     }
 
     private fun sendHello() {
+        lastHello = SystemClock.uptimeMillis()
         val size = pointer.screenSize()
         val name = (Build.MANUFACTURER + " " + Build.MODEL).trim().toByteArray(Charsets.UTF_8).let { if (it.size > 40) it.copyOf(40) else it }
         send(FrameType.PHONE_HELLO, byteArrayOf(1) + myNonce + Frame.u16Bytes(size.x) + Frame.u16Bytes(size.y) + name)
@@ -156,6 +158,8 @@ class GlissandoService : AccessibilityService() {
         override fun run() {
             // The PC sends ControlAlive twice a second while it drives the phone; silence means it is gone.
             if (active && SystemClock.uptimeMillis() - lastFromPc > 2500) { Log.i(TAG, "PC silent: releasing"); leave() }
+            // Not logged in yet: say hello again, in case the PC missed the first one.
+            if (!authenticated && ble?.linked == true && SystemClock.uptimeMillis() - lastHello > 2000) sendHello()
             main.postDelayed(this, 500)
         }
     }

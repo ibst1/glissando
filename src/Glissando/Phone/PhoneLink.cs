@@ -232,7 +232,8 @@ public sealed class PhoneLink : IDisposable
             if (!_linked) continue;
             // The phone lets go after 2.5 s without a word from us; tell it twice a second while it is driven.
             if (_capture.RemotePhone) Send(new Frame(FrameType.ControlAlive, []));
-            else if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 3000) Send(Frame.Ping(Environment.TickCount64));
+            // The phone answers only pings, so ask while driving it too, or the silence check below drops the link.
+            if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 2000) Send(Frame.Ping(Environment.TickCount64));
             if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 8000)
             {
                 Log.Warn("phone: silent for 8 s; reconnecting");
@@ -333,12 +334,15 @@ public sealed class PhoneLink : IDisposable
         }
         if (_rx == null || _tx == null) { Log.Warn("phone: rx/tx missing"); return; }
         _tx.ValueChanged += OnValueChanged;
+        // Linked before subscribing: the phone sends its PhoneHello the moment the subscription lands, and the
+        // HelloAck for it must not be dropped as "not linked yet" - the phone then never logs in and ignores
+        // everything (2026-12-05: the cursor left the PC and nothing showed on the phone).
+        Interlocked.Exchange(ref _lastRx, Environment.TickCount64);
+        _linked = true;
         var sub = await _tx.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(ct);
         if (sub != GattCommunicationStatus.Success) { Log.Warn($"phone: subscribe {sub}"); return; }
         _session.MaintainConnection = true;
         Log.Info($"phone: BLE linked ({address:X12}), maxPdu {_session.MaxPduSize}");
-        Interlocked.Exchange(ref _lastRx, Environment.TickCount64);
-        _linked = true;
         SetStatus("logging in");
         SendHello();
         using (ct.Register(() => _dropped?.TrySetResult()))
