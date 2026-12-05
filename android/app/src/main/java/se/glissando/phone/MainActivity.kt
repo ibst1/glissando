@@ -94,6 +94,14 @@ class MainActivity : Activity() {
         })
         label("Steg 2 behövs bara om Android gråar ut Glissando i steg 3: appar som inte kommer från Play Butik måste först få \"Tillåt begränsade inställningar\" i Appinfo, menyn med tre prickar uppe till höger.")
 
+        label("Snabbinställningar", true)
+        col.addView(Button(this).apply {
+            text = "Lägg till Glissando i snabbinställningarna"
+            setOnClickListener { addTile() }
+        })
+        label("Rutan slår av och på Glissando från menyn du drar ner från skärmens överkant. Går knappen inte (Android före 13): " +
+            "dra ner menyn helt, tryck på pennan (Redigera) och dra rutan Glissando från de tillgängliga knapparna.")
+
         label("BankID", true)
         col.addView(android.widget.CheckBox(this).apply {
             text = "Stäng av Glissando när BankID öppnas"
@@ -116,6 +124,26 @@ class MainActivity : Activity() {
 
         // Android 15 draws apps edge to edge: keep the top (Status) clear of the status bar and camera.
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(col) })
+    }
+
+    private fun addTile() {
+        if (Build.VERSION.SDK_INT < 33) {
+            android.widget.Toast.makeText(this, "Dra ner menyn, tryck på pennan och lägg till Glissando.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val sbm = getSystemService(android.app.StatusBarManager::class.java) ?: return
+        sbm.requestAddTileService(
+            android.content.ComponentName(this, GlissandoTile::class.java), "Glissando",
+            android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_mylocation),
+            mainExecutor) { result ->
+            val msg = when (result) {
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Rutan Glissando är tillagd."
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Rutan finns redan: dra ner menyn helt och bläddra."
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Rutan lades inte till."
+                else -> "Android lade inte till rutan (kod $result). Lägg till den med pennan i menyn."
+            }
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onResume() {
