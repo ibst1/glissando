@@ -21,6 +21,7 @@ import android.widget.TextView
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var steps: TextView
+    private lateinit var restartInfo: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,9 +100,13 @@ class MainActivity : Activity() {
             isChecked = Prefs.pauseForBankId(this@MainActivity)
             setOnCheckedChangeListener { _, on -> Prefs.setPauseForBankId(this@MainActivity, on) }
         })
-        label("BankID vägrar fungera när en app får styra skärmen. Glissando stänger därför av sig själv när BankID kommer fram, " +
-            "och du slår på den igen med knapp 3 när du är klar. Snabbare: under Tillgänglighet → Glissando kan du slå på " +
-            "en genväg (till exempel att hålla in båda volymknapparna) som slår av och på Glissando.")
+        label("BankID vägrar fungera när en app får styra skärmen. Glissando stänger därför av sig själv när BankID kommer fram " +
+            "och slås på igen en minut senare (är BankID kvar då, väntar den en minut till).")
+        restartInfo = label("")
+        col.addView(Button(this).apply {
+            text = "Tillåt notis när Glissando ska slås på igen"
+            setOnClickListener { if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2) }
+        })
 
         label("Så används den", true)
         label("Mobilen ligger vid en kant av en skärm på datorn; välj vilken i Glissando på datorn (Inställningar → Mobil). " +
@@ -140,5 +145,11 @@ class MainActivity : Activity() {
         if (Prefs.passphrase(this).isEmpty()) missing.add("lösenfras")
         steps.text = if (missing.isEmpty()) "Allt är på plats." else "Saknas: " + missing.joinToString(", ")
         steps.visibility = View.VISIBLE
+        restartInfo.text = if (Restarter.canSwitchOn(this))
+            "Automatisk påslagning: tillåten."
+        else
+            "Automatisk påslagning: inte tillåten än. Android låter bara en app slå på sin egen tillgänglighetstjänst om den " +
+            "fått rätten via adb från en dator, en gång:\n  adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS\n" +
+            "Utan den får du i stället en notis efter en minut som tar dig till Tillgänglighet."
     }
 }
