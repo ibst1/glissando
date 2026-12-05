@@ -21,6 +21,11 @@ public sealed class InputCapture : IDisposable
     /// <summary>True while remote mode drives the phone rather than the other PC (see <see cref="Remote"/>).</summary>
     public volatile bool ToPhone;
 
+    private long _lastPhysicalMouse;
+    /// <summary>This PC's own mouse moved or clicked within the last <paramref name="ms"/> milliseconds.</summary>
+    public bool OwnMouseUsedWithin(int ms) =>
+        Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastPhysicalMouse) < ms * Stopwatch.Frequency / 1000;
+
     /// <summary>Remote, and the other PC is the one being driven.</summary>
     public bool RemotePeer => Remote && !ToPhone;
 
@@ -292,6 +297,7 @@ public sealed class InputCapture : IDisposable
         var info = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
         if ((info.flags & Native.LLMHF_INJECTED) == 0)
         {
+            Interlocked.Exchange(ref _lastPhysicalMouse, Stopwatch.GetTimestamp());
             if (msg == Native.WM_LBUTTONDOWN) PhysicalLeftDown = true;
             else if (msg == Native.WM_LBUTTONUP) PhysicalLeftDown = false;
         }

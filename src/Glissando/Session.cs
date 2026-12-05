@@ -1222,6 +1222,16 @@ public sealed class Session : IDisposable
 
             case FrameType.Enter:
                 if (!Authenticated) break;
+                // Driving the phone with this PC's own mouse right now: the other PC's cursor bumping its edge (a
+                // nudge, a hand resting on its mouse) must not snatch the pointer off the phone. It did, again and
+                // again: the phone pointer vanished, this PC's cursor sat where the other PC put it, and the other
+                // PC's own was hidden too - "the mouse disappears" (2026-12-06). Refuse: it releases at Detached.
+                if (_capture.RemotePhone && _capture.OwnMouseUsedWithin(2000))
+                {
+                    Log.Info("Enter from the other PC refused: this PC's mouse is driving the phone");
+                    Send(new Frame(FrameType.Detached, []));
+                    break;
+                }
                 if (_capture.Remote) _capture.Release(); // cannot control each other at once (nor drive the phone while controlled)
                 _injector.Apply(f);
                 break;
