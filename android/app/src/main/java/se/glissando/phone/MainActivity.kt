@@ -99,7 +99,8 @@ class MainActivity : Activity() {
             "Högerklick och Esc = Tillbaka, mittenklick och Windows-tangenten = Hem. Mushjulet scrollar. " +
             "Klicka i ett textfält och skriv på datorns tangentbord. Ctrl+Alt+Esc på datorn tar alltid tillbaka musen.")
 
-        setContentView(ScrollView(this).apply { addView(col) })
+        // Android 15 draws apps edge to edge: keep the top (Status) clear of the status bar and camera.
+        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(col) })
     }
 
     override fun onResume() {
