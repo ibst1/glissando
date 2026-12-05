@@ -37,6 +37,9 @@ public sealed class PhoneLink : IDisposable
     private TaskCompletionSource? _dropped;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
+    /// <summary>The running link, for the settings dialog to draw (null when no phone is in use).</summary>
+    public static PhoneLink? Current { get; private set; }
+
     public event Action? StateChanged;
     public bool Authenticated { get; private set; }
     public string PhoneName { get; private set; } = "";
@@ -54,6 +57,7 @@ public sealed class PhoneLink : IDisposable
             return c;
         };
         _capture.PhoneOutput += OnOutput;
+        Current = this;
     }
 
     public void Start()
@@ -387,5 +391,6 @@ public sealed class PhoneLink : IDisposable
         _cts.Cancel();
         TearDown();
         _capture.PhoneOutput -= OnOutput;
+        if (Current == this) Current = null;
     }
 }

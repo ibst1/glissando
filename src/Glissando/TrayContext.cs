@@ -823,6 +823,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.UdpMirror = working.UdpMirror;
         _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
+        _settings.PhoneEdge = working.PhoneEdge;      // dragged on the Screens tab
+        _settings.PhoneMonitor = working.PhoneMonitor;
         _settings.Placements = working.Placements;
         try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         Log.Info($"settings saved: ble={_settings.Ble} peer origin=({_settings.PeerX},{_settings.PeerY}) capture={_settings.CaptureEnabled}");
@@ -871,37 +873,9 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             StartPhone();
         };
         items.Add(use);
-        items.Add(new ToolStripSeparator());
-        items.Add(new ToolStripMenuItem("The phone lies:") { Enabled = false });
-        var screens = _capture.Layout.Mine.OrderBy(m => m.Shown != 0 ? m.Shown : m.Number).ToArray();
-        (Dir dir, string word)[] sides = [(Dir.Right, "right of"), (Dir.Left, "left of"), (Dir.Up, "above"), (Dir.Down, "below")];
-        foreach (var (dir, word) in sides)
-        {
-            if (screens.Length > 1)
-            {
-                var any = new ToolStripMenuItem($"  {char.ToUpper(word[0])}{word[1..]} the screens (outer edge)") { Checked = _settings.PhoneEdge == dir && _settings.PhoneMonitor == 0 };
-                any.Click += (_, _) => SetPhonePlace(dir, 0);
-                items.Add(any);
-            }
-            foreach (var m in screens)
-            {
-                int shown = m.Shown != 0 ? m.Shown : m.Number;
-                var it = new ToolStripMenuItem($"  {char.ToUpper(word[0])}{word[1..]} screen {shown}")
-                {
-                    Checked = _settings.PhoneEdge == dir && (_settings.PhoneMonitor == m.Number || (screens.Length == 1 && _settings.PhoneMonitor == 0)),
-                };
-                it.Click += (_, _) => SetPhonePlace(dir, m.Number);
-                items.Add(it);
-            }
-        }
-    }
-
-    private void SetPhonePlace(Dir edge, int monitor)
-    {
-        _settings.PhoneEdge = edge;
-        _settings.PhoneMonitor = monitor;
-        try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
-        Log.Info($"phone placed: {edge} of screen {(monitor == 0 ? "(any)" : monitor.ToString())}");
+        var place = new ToolStripMenuItem("Where the phone lies: drag it on the Screens tab...");
+        place.Click += (_, _) => OpenSettings();
+        items.Add(place);
     }
 
     private static void OpenPath(string path)

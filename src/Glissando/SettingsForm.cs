@@ -40,6 +40,15 @@ internal sealed class PlacementCanvas : Control
     /// guess), drawn faded so they do not pass for a live PC.</summary>
     public bool PeerLinked { get; set; }
 
+    /// <summary>A phone (Glissando's Android app) at an edge of this PC's screens: drawn as a small upright box there,
+    /// and dragged to another edge or screen. Null = no phone in use.</summary>
+    public (Dir Edge, int Monitor)? Phone { get; set; }
+    public string PhoneName { get; set; } = "Phone";
+    public bool PhoneLinked { get; set; }
+
+    /// <summary>The phone was dropped at another edge: the edge and the screen's number (Windows' display number).</summary>
+    public event Action<Dir, int>? PhoneMoved;
+
     /// <summary>Thumbnail mode: no legend, no hint, no dragging - just the two desktops and the crossings.</summary>
     public bool Compact { get; set; }
 
@@ -50,7 +59,8 @@ internal sealed class PlacementCanvas : Control
         set { _origin = value; Invalidate(); }
     }
 
-    private enum DragKind { None, PeerAll, PeerOne, MineOne, MineAll }
+    private enum DragKind { None, PeerAll, PeerOne, MineOne, MineAll, Phone }
+    private Point _phoneDragCenter;   // world pixels, while the phone is dragged
     private DragKind _drag;
     private int _dragIndex;
     private Point _grab; // grab point relative to what is dragged, in world pixels
@@ -94,6 +104,7 @@ internal sealed class PlacementCanvas : Control
         var layout = Current;
         var union = Rectangle.Union(layout.MyWorldBounds, layout.PeerBounds);
         if (union.IsEmpty) union = new Rectangle(0, 0, 1920, 1080);
+        if (PhoneWorld(layout.MineInWorld()) is { } phoneBox) union = Rectangle.Union(union, phoneBox);
         float legend = Compact ? 4 : 20, hint = Compact ? 4 : 18;
         // A little air only: 18% on every side left the screens three quarters of the width. Dragging needs no room
         // beyond them, since the view is frozen and the mouse captured while it lasts.
@@ -104,6 +115,74 @@ internal sealed class PlacementCanvas : Control
             Width / 2f - (union.X + union.Width / 2f) * scale,
             legend + (Height - legend - hint) / 2f - (union.Y + union.Height / 2f) * scale);
         return (scale, origin);
+    }
+
+    /// <summary>The phone drawn as a box flush against <paramref name="edge"/> of screen <paramref name="r"/>: upright,
+    /// half the screen's height, centred along that edge.</summary>
+    private static Rectangle PhoneBox(Rectangle r, Dir edge)
+    {
+        int h = Math.Max(200, r.Height / 2), w = h * 46 / 100;
+        if (edge is Dir.Up or Dir.Down) { w = Math.Max(120, r.Width / 5); h = w * 2; }
+        return edge switch
+        {
+            Dir.Right => new Rectangle(r.Right + h / 20, r.Y + (r.Height - h) / 2, w, h),
+            Dir.Left => new Rectangle(r.X - w - h / 20, r.Y + (r.Height - h) / 2, w, h),
+            Dir.Up => new Rectangle(r.X + (r.Width - w) / 2, r.Y - h - w / 10, w, h),
+            _ => new Rectangle(r.X + (r.Width - w) / 2, r.Bottom + w / 10, w, h),
+        };
+    }
+
+    /// <summary>Which of my screens the phone sits at: the chosen one, or (any screen) the outermost on that side.</summary>
+    private static int PhoneScreen(MonitorRect[] mine, Dir edge, int monitor)
+    {
+        if (mine.Length == 0) return -1;
+        int i = Array.FindIndex(mine, m => m.Number == monitor);
+        if (i >= 0) return i;
+        var best = edge switch
+        {
+            Dir.Right => mine.MaxBy(m => m.Bounds.Right),
+            Dir.Left => mine.MinBy(m => m.Bounds.Left),
+            Dir.Up => mine.MinBy(m => m.Bounds.Top),
+            _ => mine.MaxBy(m => m.Bounds.Bottom),
+        };
+        return Array.IndexOf(mine, best);
+    }
+
+    /// <summary>The free edge of my screens nearest to a point (world pixels): where a dropped phone goes. An edge
+    /// another of my screens continues past is not free.</summary>
+    internal static (Dir Edge, int Number)? NearestFreeEdge(MonitorRect[] mine, Point p)
+    {
+        (Dir, int)? best = null;
+        double bestD = double.MaxValue;
+        foreach (var m in mine)
+        {
+            var r = m.Bounds;
+            foreach (Dir d in Enum.GetValues<Dir>())
+            {
+                var mid = d switch
+                {
+                    Dir.Right => new Point(r.Right, r.Y + r.Height / 2),
+                    Dir.Left => new Point(r.X - 1, r.Y + r.Height / 2),
+                    Dir.Up => new Point(r.X + r.Width / 2, r.Y - 1),
+                    _ => new Point(r.X + r.Width / 2, r.Bottom),
+                };
+                if (mine.Any(o => o.Bounds.Contains(mid))) continue;
+                double dist = Math.Sqrt(Math.Pow(p.X - mid.X, 2) + Math.Pow(p.Y - mid.Y, 2));
+                if (dist < bestD) { bestD = dist; best = (d, m.Number); }
+            }
+        }
+        return best;
+    }
+
+    /// <summary>The phone's box in world pixels as it is drawn now (dragged, or where it is placed); null = none.</summary>
+    private Rectangle? PhoneWorld(MonitorRect[] mineDrawn)
+    {
+        if (Phone is not { } ph) return null;
+        int i = PhoneScreen(mineDrawn, ph.Edge, ph.Monitor);
+        if (i < 0) return null;
+        var box = PhoneBox(mineDrawn[i].Bounds, ph.Edge);
+        if (_drag == DragKind.Phone) box.Location = new Point(_phoneDragCenter.X - box.Width / 2, _phoneDragCenter.Y - box.Height / 2);
+        return box;
     }
 
     private static RectangleF ToCanvas(Rectangle world, float scale, PointF origin)
@@ -160,6 +239,35 @@ internal sealed class PlacementCanvas : Control
                 if (s.Side is Dir.Left or Dir.Right) g.DrawLine(reachable, f, a, f, b);
                 else g.DrawLine(reachable, a, f, b, f);
             }
+
+        if (PhoneWorld(mineDrawn) is { } pw)
+        {
+            var box = ToCanvas(pw, scale, origin);
+            float radius = Math.Max(3, box.Width / 6);
+            using var path = new GraphicsPath();
+            path.AddArc(box.X, box.Y, radius * 2, radius * 2, 180, 90);
+            path.AddArc(box.Right - radius * 2, box.Y, radius * 2, radius * 2, 270, 90);
+            path.AddArc(box.Right - radius * 2, box.Bottom - radius * 2, radius * 2, radius * 2, 0, 90);
+            path.AddArc(box.X, box.Bottom - radius * 2, radius * 2, radius * 2, 90, 90);
+            path.CloseFigure();
+            using var phoneFill = new SolidBrush(PhoneLinked ? Color.FromArgb(124, 77, 255) : Color.FromArgb(190, 175, 230));
+            g.FillPath(phoneFill, path);
+            if (!PhoneLinked) g.DrawPath(outline, path);
+            if (box.Width > 24 && box.Height > 30)
+                g.DrawString(PhoneLinked ? PhoneName : PhoneName + "\nnot connected", small, white, box, fmt);
+            // The edge the pointer crosses to it, in green like the others.
+            if (_drag != DragKind.Phone && Phone is { } ph && PhoneScreen(mineDrawn, ph.Edge, ph.Monitor) is int si && si >= 0)
+            {
+                var r = ToCanvas(mineDrawn[si].Bounds, scale, origin);
+                switch (ph.Edge)
+                {
+                    case Dir.Right: g.DrawLine(reachable, r.Right, r.Y, r.Right, r.Bottom); break;
+                    case Dir.Left: g.DrawLine(reachable, r.X, r.Y, r.X, r.Bottom); break;
+                    case Dir.Up: g.DrawLine(reachable, r.X, r.Y, r.Right, r.Y); break;
+                    default: g.DrawLine(reachable, r.X, r.Bottom, r.Right, r.Bottom); break;
+                }
+            }
+        }
 
         if (Compact) return;
 
@@ -243,6 +351,13 @@ internal sealed class PlacementCanvas : Control
         int mineHit = Array.FindIndex(mineWorld, m => m.Bounds.Contains(w));
         _dragView = (scale, origin);
         Capture = true;
+        if (PhoneWorld(mineWorld) is { } phoneBox && phoneBox.Contains(w))
+        {
+            _drag = DragKind.Phone;
+            _phoneDragCenter = w;
+            Invalidate();
+            return;
+        }
         if (one && peerHit >= 0 && Peer.Length > 1)
         {
             _drag = DragKind.PeerOne;
@@ -304,6 +419,16 @@ internal sealed class PlacementCanvas : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_drag == DragKind.Phone)
+        {
+            if (NearestFreeEdge(Current.MineInWorld(), _phoneDragCenter) is { } place)
+            {
+                Phone = place;
+                PhoneMoved?.Invoke(place.Edge, place.Number);
+            }
+            EndDrag();
+            return;
+        }
         if (_drag == DragKind.MineOne)
         {
             var layout = Current;
@@ -341,6 +466,7 @@ internal sealed class PlacementCanvas : Control
     {
         var (scale, origin) = _dragView ?? View();
         var w = ToWorld(canvasPoint, scale, origin);
+        if (_drag == DragKind.Phone) { _phoneDragCenter = w; Invalidate(); return; }
         var proposed = new Point(w.X - _grab.X, w.Y - _grab.Y);
         // Align edges when they are within about eight canvas pixels of each other.
         int tolerance = (int)Math.Max(16, 8 / scale);
@@ -607,6 +733,13 @@ internal sealed class SettingsForm : Form
         _canvas.PeerShift = initial.PeerShift;
         _canvas.PlacementChanged += () => SyncFromCanvas();
         _canvas.MineArranged += ArrangeMine;
+        if (working.PhoneEnabled)
+        {
+            _canvas.Phone = (working.PhoneEdge, working.PhoneMonitor);
+            _canvas.PhoneLinked = Phone.PhoneLink.Current?.Authenticated ?? false;
+            if (Phone.PhoneLink.Current is { PhoneName: not "" } pl) _canvas.PhoneName = pl.PhoneName;
+        }
+        _canvas.PhoneMoved += (edge, number) => { working.PhoneEdge = edge; working.PhoneMonitor = number; };
         var canvasHost = new Panel { Dock = DockStyle.Fill, MinimumSize = new Size(0, 150), Margin = new Padding(0, 2, 0, 4), BorderStyle = BorderStyle.FixedSingle };
         canvasHost.Controls.Add(_canvas);
         layout.Controls.Add(canvasHost);
