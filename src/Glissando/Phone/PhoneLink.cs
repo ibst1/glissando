@@ -24,6 +24,7 @@ public sealed class PhoneLink : IDisposable
 
     private readonly Settings _s;
     private readonly InputCapture _capture;
+    private readonly Client.InputInjector _injector;
     private readonly CancellationTokenSource _cts = new();
     private Crypto? _crypto;
     private byte[] _nonce = new byte[16];
@@ -46,17 +47,22 @@ public sealed class PhoneLink : IDisposable
     public Size PhoneScreen { get; private set; }
     public string Status { get; private set; } = "off";
 
-    public PhoneLink(Settings s, InputCapture capture)
+    public PhoneLink(Settings s, InputCapture capture, Client.InputInjector injector)
     {
         _s = s;
         _capture = capture;
-        _capture.PhoneCrossing = (p, dx, dy) =>
+        _injector = injector;
+        Crossing? Cross(Point p, int dx, int dy)
         {
             var c = FindCrossing(_capture.Layout.Mine, _s.PhoneMonitor, _s.PhoneEdge, p, dx, dy, out var from);
             if (c != null) _enteredFrom = from;
             return c;
-        };
+        }
+        _capture.PhoneCrossing = Cross;
         _capture.PhoneOutput += OnOutput;
+        // The chain: the other PC drives this one, and this PC's cursor goes on over to the phone.
+        _injector.PhoneCrossing = Cross;
+        _injector.PhoneOutput += OnOutput;
         Current = this;
     }
 
@@ -221,6 +227,8 @@ public sealed class PhoneLink : IDisposable
                     Log.Info("phone: pointer came back");
                     _capture.OnPhoneReturn(ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0)));
                 }
+                else if (f.Payload.Length >= 3 && _injector.Relaying)
+                    _injector.EndRelay(ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0)));
                 break;
             case FrameType.Ping:
                 Send(Frame.Pong(f.Payload));
@@ -235,7 +243,7 @@ public sealed class PhoneLink : IDisposable
             try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return; }
             if (!_linked) continue;
             // The phone lets go after 2.5 s without a word from us; tell it twice a second while it is driven.
-            if (_capture.RemotePhone) Send(new Frame(FrameType.ControlAlive, []));
+            if (_capture.RemotePhone || _injector.Relaying) Send(new Frame(FrameType.ControlAlive, []));
             // The phone answers only pings, so ask while driving it too, or the silence check below drops the link.
             if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 2000) Send(Frame.Ping(Environment.TickCount64));
             if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 8000)
@@ -366,6 +374,7 @@ public sealed class PhoneLink : IDisposable
         _linked = false;
         Authenticated = false;
         _capture.ReleasePhone();
+        _injector.EndRelay(null);
         if (_tx != null) _tx.ValueChanged -= OnValueChanged;
         _rx = null; _tx = null;
         try { _service?.Dispose(); } catch { }
@@ -383,7 +392,7 @@ public sealed class PhoneLink : IDisposable
 
     /// <summary>One line for the tray menu.</summary>
     public string Describe() => !_s.PhoneEnabled ? "Phone: off" : Authenticated
-        ? $"Phone: {(_capture.RemotePhone ? "driving" : "linked to")} {(PhoneName == "" ? "the phone" : PhoneName)}"
+        ? $"Phone: {(_capture.RemotePhone || _injector.Relaying ? "driving" : "linked to")} {(PhoneName == "" ? "the phone" : PhoneName)}"
         : $"Phone: {Status}";
 
     public void Dispose()
@@ -391,6 +400,8 @@ public sealed class PhoneLink : IDisposable
         _cts.Cancel();
         TearDown();
         _capture.PhoneOutput -= OnOutput;
+        _injector.PhoneOutput -= OnOutput;
+        _injector.PhoneCrossing = null;
         if (Current == this) Current = null;
     }
 }

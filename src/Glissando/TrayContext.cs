@@ -725,9 +725,11 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _phone?.Dispose();
         _phone = null;
         _capture.CanEnterPhone = null;
+        _injector.CanRelayToPhone = null;
         if (!_settings.PhoneEnabled) return;
-        var phone = _phone = new Phone.PhoneLink(_settings, _capture);
+        var phone = _phone = new Phone.PhoneLink(_settings, _capture, _injector);
         _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
+        _injector.CanRelayToPhone = () => phone.Authenticated && !_session.LocalLocked;
         phone.StateChanged += () => _window.BeginInvoke(() =>
         {
             if (_phoneItem.DropDown.Visible) RebuildPhoneMenu();
