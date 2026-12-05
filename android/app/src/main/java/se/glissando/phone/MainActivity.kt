@@ -93,6 +93,16 @@ class MainActivity : Activity() {
         })
         label("Steg 2 behövs bara om Android gråar ut Glissando i steg 3: appar som inte kommer från Play Butik måste först få \"Tillåt begränsade inställningar\" i Appinfo, menyn med tre prickar uppe till höger.")
 
+        label("BankID", true)
+        col.addView(android.widget.CheckBox(this).apply {
+            text = "Stäng av Glissando när BankID öppnas"
+            isChecked = Prefs.pauseForBankId(this@MainActivity)
+            setOnCheckedChangeListener { _, on -> Prefs.setPauseForBankId(this@MainActivity, on) }
+        })
+        label("BankID vägrar fungera när en app får styra skärmen. Glissando stänger därför av sig själv när BankID kommer fram, " +
+            "och du slår på den igen med knapp 3 när du är klar. Snabbare: under Tillgänglighet → Glissando kan du slå på " +
+            "en genväg (till exempel att hålla in båda volymknapparna) som slår av och på Glissando.")
+
         label("Så används den", true)
         label("Mobilen ligger vid en kant av en skärm på datorn; välj vilken i Glissando på datorn (Inställningar → Mobil). " +
             "Skjut muspekaren mot den kanten så dyker pekaren upp här. Vänsterklick = tryck, håll = långt tryck, dra = svep. " +
@@ -125,7 +135,8 @@ class MainActivity : Activity() {
         val missing = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 31 && (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
                 checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)) missing.add("Bluetooth-behörighet (1)")
-        if (GlissandoService.instance == null) missing.add("tillgänglighetstjänsten (3)")
+        if (GlissandoService.instance == null)
+            missing.add(if (Prefs.pausedForBankId(this)) "tillgänglighetstjänsten (3), avstängd för BankID" else "tillgänglighetstjänsten (3)")
         if (Prefs.passphrase(this).isEmpty()) missing.add("lösenfras")
         steps.text = if (missing.isEmpty()) "Allt är på plats." else "Saknas: " + missing.joinToString(", ")
         steps.visibility = View.VISIBLE

@@ -26,6 +26,8 @@ import kotlin.math.min
 class GlissandoService : AccessibilityService() {
     companion object {
         private const val TAG = "Glissando"
+        /** Apps that refuse to run while a service like this one is switched on (Swedish BankID). */
+        val PAUSE_FOR = setOf("com.bankid.bus")
         @Volatile var instance: GlissandoService? = null
             private set
     }
@@ -62,20 +64,48 @@ class GlissandoService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        Prefs.setPausedForBankId(this, false)
         main = Handler(Looper.getMainLooper())
         pointer = PointerOverlay(this)
         restartLink()
         main.postDelayed(watchdog, 500)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg in PAUSE_FOR && Prefs.pauseForBankId(this)) pauseFor(pkg)
+    }
     override fun onInterrupt() {}
+
+    private var pausedFor: String? = null
+
+    /** BankID will not identify anyone while an accessibility service that can tap and read the screen is on, so
+     *  the service switches itself off: the pointer goes back to the PC, the link closes, and the user turns it
+     *  on again afterwards (Tillgänglighet, or the accessibility shortcut if one is set for Glissando). */
+    private fun pauseFor(pkg: String) {
+        if (pausedFor != null) return
+        pausedFor = pkg
+        Log.i(TAG, "$pkg in front: switching the service off")
+        if (active && authenticated) {
+            val along = if (homeDir == Dir.LEFT || homeDir == Dir.RIGHT) y / (h - 1) else x / (w - 1)
+            send(FrameType.PHONE_RETURN, Frame.u16Bytes((along.coerceIn(0f, 1f) * 65535).toInt()) + byteArrayOf(homeDir.toByte()))
+        }
+        if (authenticated) send(FrameType.BYE)
+        leave()
+        Prefs.setPausedForBankId(this, true)
+        try {
+            android.widget.Toast.makeText(this, "Glissando är avstängd så att BankID fungerar. Slå på den igen under Tillgänglighet när du är klar.", android.widget.Toast.LENGTH_LONG).show()
+        } catch (e: Exception) { Log.w(TAG, "toast: ${e.message}") }
+        // Give the goodbye a moment to leave over Bluetooth before everything is torn down.
+        main.postDelayed({ disableSelf() }, 150)
+    }
 
     override fun onDestroy() {
         instance = null
         stopLink()
         if (::pointer.isInitialized) pointer.hide()
-        Status.set("tjänsten är avstängd")
+        Status.set(if (pausedFor != null) "avstängd för BankID: slå på Glissando igen under Tillgänglighet" else "tjänsten är avstängd")
         super.onDestroy()
     }
 
