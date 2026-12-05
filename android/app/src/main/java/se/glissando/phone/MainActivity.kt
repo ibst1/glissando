@@ -1,0 +1,133 @@
+package se.glissando.phone
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+
+/** Settings: the passphrase, pointer speed, and the two switches Android wants flipped by hand. */
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private lateinit var steps: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+
+        fun label(t: String, bold: Boolean = false) = TextView(this).apply {
+            text = t; textSize = if (bold) 18f else 15f
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, pad / 2, 0, pad / 4)
+        }.also { col.addView(it) }
+
+        label("Status", true)
+        status = label(Status.text)
+        steps = label("")
+
+        label("Lösenfras", true)
+        label("Samma lösenfras som Glissando på datorn (Inställningar på datorn).")
+        val pass = EditText(this).apply {
+            setText(Prefs.passphrase(this@MainActivity))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setSingleLine()
+        }
+        col.addView(pass)
+        col.addView(Button(this).apply {
+            text = "Spara lösenfras"
+            setOnClickListener {
+                Prefs.setPassphrase(this@MainActivity, Passphrases.normalize(pass.text.toString()))
+                pass.setText(Prefs.passphrase(this@MainActivity))
+                GlissandoService.instance?.restartLink()
+                refresh()
+            }
+        })
+
+        label("Pekarens fart", true)
+        val speedText = label("")
+        val bar = SeekBar(this).apply {
+            max = 45
+            progress = (Prefs.speed(this@MainActivity) * 10).toInt() - 5
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    val v = (p + 5) / 10f
+                    speedText.text = "%.1f mobilpixlar per musrörelse".format(v)
+                    if (fromUser) Prefs.setSpeed(this@MainActivity, v)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        speedText.text = "%.1f mobilpixlar per musrörelse".format(Prefs.speed(this))
+        col.addView(bar)
+
+        label("Inställningar i Android", true)
+        col.addView(Button(this).apply {
+            text = "1. Ge Bluetooth-behörighet"
+            setOnClickListener {
+                if (Build.VERSION.SDK_INT >= 31)
+                    requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT), 1)
+            }
+        })
+        col.addView(Button(this).apply {
+            text = "2. Tillåt begränsade inställningar (Appinfo → ⋮)"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        })
+        col.addView(Button(this).apply {
+            text = "3. Slå på Glissando under Tillgänglighet"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        })
+        label("Steg 2 behövs bara om Android gråar ut Glissando i steg 3: appar som inte kommer från Play Butik måste först få \"Tillåt begränsade inställningar\" i Appinfo, menyn med tre prickar uppe till höger.")
+
+        label("Så används den", true)
+        label("Mobilen ligger vid en kant av en skärm på datorn; välj vilken i Glissando på datorn (Inställningar → Mobil). " +
+            "Skjut muspekaren mot den kanten så dyker pekaren upp här. Vänsterklick = tryck, håll = långt tryck, dra = svep. " +
+            "Högerklick och Esc = Tillbaka, mittenklick och Windows-tangenten = Hem. Mushjulet scrollar. " +
+            "Klicka i ett textfält och skriv på datorns tangentbord. Ctrl+Alt+Esc på datorn tar alltid tillbaka musen.")
+
+        // Android 15 draws apps edge to edge: keep the top (Status) clear of the status bar and camera.
+        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(col) })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Status.listener = { t -> runOnUiThread { status.text = t } }
+        status.text = Status.text
+        refresh()
+    }
+
+    override fun onPause() {
+        Status.listener = null
+        super.onPause()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        GlissandoService.instance?.restartLink()
+        refresh()
+    }
+
+    private fun refresh() {
+        val missing = ArrayList<String>()
+        if (Build.VERSION.SDK_INT >= 31 && (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)) missing.add("Bluetooth-behörighet (1)")
+        if (GlissandoService.instance == null) missing.add("tillgänglighetstjänsten (3)")
+        if (Prefs.passphrase(this).isEmpty()) missing.add("lösenfras")
+        steps.text = if (missing.isEmpty()) "Allt är på plats." else "Saknas: " + missing.joinToString(", ")
+        steps.visibility = View.VISIBLE
+    }
+}

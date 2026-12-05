@@ -141,6 +141,15 @@ public sealed class Settings
     /// the tray menu; "" = the other PC's default printer.</summary>
     public string PrintPrinter { get; set; } = "";
 
+    /// <summary>Drive a phone running Glissando's Android app as one more screen (Phone/PhoneLink.cs).</summary>
+    public bool PhoneEnabled { get; set; }
+
+    /// <summary>Which side of the screen the phone lies on.</summary>
+    public Dir PhoneEdge { get; set; } = Dir.Right;
+
+    /// <summary>The screen (Windows' display number) whose edge leads to the phone; 0 = any screen's outer edge on that side.</summary>
+    public int PhoneMonitor { get; set; }
+
     /// <summary>Print on both sides of the paper: files chosen in the tray menu and those in the print folder itself.</summary>
     public bool PrintTwoSided { get; set; }
 

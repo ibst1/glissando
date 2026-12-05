@@ -1,0 +1,58 @@
+name: Android app
+
+# Builds the phone app (android/) and publishes the APK as a pre-release, so the phone can download it directly.
+on:
+  push:
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      # Optional: a fixed signing key in the repository secrets lets each new APK install over the last one.
+      - name: Signing key
+        env:
+          KS: ${{ secrets.GLISSANDO_KEYSTORE }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/glissando.jks"
+            echo "GLISSANDO_KEYSTORE_FILE=$RUNNER_TEMP/glissando.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          GLISSANDO_KEYSTORE_PASSWORD: ${{ secrets.GLISSANDO_KEYSTORE_PASSWORD }}
+        run: |
+          gradle --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Glissando-android.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glissando-android
+          path: Glissando-android.apk
+
+      - name: Pre-release with the APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-0.1.${{ github.run_number }}
+          name: Glissando Android 0.1.${{ github.run_number }} (${{ github.ref_name }})
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: Glissando-android.apk
+          body: Phone app for Glissando, built from ${{ github.ref_name }} at ${{ github.sha }}. Open this page on the phone and tap the APK to install.

@@ -63,7 +63,7 @@ public sealed class Session : IDisposable
 
     /// <summary>The other PC's build id from its Hello, e.g. "0.3.8+1a2b3c4".</summary>
     public string PeerVersion { get; private set; } = "";
-    public bool Controlling => _capture.Remote;
+    public bool Controlling => _capture.RemotePeer;
     public bool Controlled => _injector.Active;
 
     /// <summary>User asked to keep the cursor on this PC (Win+Alt+K or the tray menu). Not persisted.</summary>
@@ -749,6 +749,7 @@ public sealed class Session : IDisposable
         {
             if (_s.HideCursorWhileControlling) CursorHider.Hide();
             StateChanged?.Invoke();
+            if (_capture.ToPhone) return;   // the phone takes neither the clipboard nor a dragged window
             // Off this thread: reading the clipboard waits for the UI thread, and this may be the input-hook thread.
             if (_s.SyncClipboard) Task.Run(SendClipboard);
             // Crossed while dragging a window by its title bar: the window goes along, as a mirror.
@@ -776,7 +777,7 @@ public sealed class Session : IDisposable
         // control it, so its active window is the one meant.
         _capture.MirrorToggleRequested += () =>
         {
-            if (Authenticated && (_capture.ForwardKeys || _capture.Remote))
+            if (Authenticated && (_capture.ForwardKeys || _capture.RemotePeer))
             {
                 Log.Info("mirror hotkey (Win+Alt+M): asking the other PC to mirror its active window");
                 Send(new Frame(FrameType.MirrorHotkey, []));
@@ -940,7 +941,7 @@ public sealed class Session : IDisposable
         Authenticated = v;
         if (!v)
         {
-            _capture.Release();
+            _capture.ReleasePeer();
             _injector.Deactivate();
         }
         if (!changed) return;
@@ -1138,10 +1139,10 @@ public sealed class Session : IDisposable
                 break;
 
             case FrameType.Detached:
-                if (_capture.Remote)
+                if (_capture.RemotePeer)
                 {
                     Log.Warn($"{PeerName} says it is not being controlled; releasing");
-                    _capture.Release();
+                    _capture.ReleasePeer();
                 }
                 break;
 
@@ -1172,7 +1173,7 @@ public sealed class Session : IDisposable
                     if (PeerLocked && !wasLocked)
                     {
                         Log.Info($"{PeerName} locked its session");
-                        _capture.Release();
+                        _capture.ReleasePeer();
                     }
                     else if (!PeerLocked && wasLocked) Log.Info($"{PeerName} unlocked its session");
                     StateChanged?.Invoke();
@@ -1181,7 +1182,7 @@ public sealed class Session : IDisposable
 
             case FrameType.Enter:
                 if (!Authenticated) break;
-                if (_capture.Remote) _capture.Release(); // cannot control each other at once
+                if (_capture.Remote) _capture.Release(); // cannot control each other at once (nor drive the phone while controlled)
                 _injector.Apply(f);
                 break;
 
@@ -1568,7 +1569,7 @@ public sealed class Session : IDisposable
                             Log.Info($"rx while controlled: {_rxN / secs:F0} frames/s; applying {_rxMs / _rxN:F1} ms avg, {_rxMaxMs:F0} ms max, {_rxSlow} over 50 ms; SendInput {calls}x {sendAvg:F1} ms avg {sendMax:F0} ms max; moves every {_injector.MoveIntervalMs:F0} ms, smoothed; UI thread lag max {Volatile.Read(ref UiLagMaxMs)} ms; rtt {RttMs:F0}");
                         Interlocked.Exchange(ref UiLagMaxMs, 0);
                         _rxN = _rxSlow = 0; _rxMs = _rxMaxMs = 0;
-                        if (_capture.Remote && n > 0)
+                        if (_capture.RemotePeer && n > 0)
                             Log.Info($"tx while controlling: {_stPackets / secs:F0} packets/s carrying {n / secs:F0} frames/s ({_stMoves} moves, {_stKeys} keys/buttons, {_stOther} other; {_stBatched} rode along in batches; {_stFailed} failed), {_stBytes / secs / 1024:F1} kB/s; send {_stSendMs / n:F1} ms avg, {_stMaxSendMs:F0} ms max; queue max {_stMaxQueued}; move gap {MovePacing.GapMs(RttMs)} ms at rtt {RttMs:F0}");
                         _stMoves = _stKeys = _stOther = _stFailed = _stMaxQueued = _stBytes = _stPackets = _stBatched = 0;
                         _stSendMs = _stMaxSendMs = 0;
@@ -1630,10 +1631,10 @@ public sealed class Session : IDisposable
                 // answers our 2 Hz pings, so 1.5 s without a frame means it is gone - exited without a word,
                 // crashed, radio lost. Let go of the pointer now, not after the general peer timeout above:
                 // stuck on a dead remote screen is the one wait the user cannot do anything about.
-                if (_capture.Remote && sincePeer > 1500)
+                if (_capture.RemotePeer && sincePeer > 1500)
                 {
                     Log.Warn($"controlling, but no frames from {PeerName} for {sincePeer:F0} ms; releasing");
-                    _capture.Release();
+                    _capture.ReleasePeer();
                 }
 
                 // A liveness ping every 2 s, whatever else is being sent: its Pong is the only proof that the peer
@@ -1649,12 +1650,12 @@ public sealed class Session : IDisposable
                     Enqueue(Frame.Ping(now));
                 }
                 double sincePong = (now - _lastPong) * 1000.0 / Stopwatch.Frequency;
-                if (Authenticated && _pingsSincePong >= 2 && sincePong > (_capture.Remote ? 4000 : 8000))
+                if (Authenticated && _pingsSincePong >= 2 && sincePong > (_capture.RemotePeer ? 4000 : 8000))
                 {
-                    if (_capture.Remote)
+                    if (_capture.RemotePeer)
                     {
                         Log.Warn($"controlling, but {PeerName} has not answered a ping for {sincePong:F0} ms (it does not hear this PC); releasing");
-                        _capture.Release();
+                        _capture.ReleasePeer();
                     }
                     if (now - _lastOneWayReconnect > Stopwatch.Frequency * 20)
                     {
@@ -1665,7 +1666,7 @@ public sealed class Session : IDisposable
                 }
 
                 // While controlling, tell the other PC so it stays active even when the mouse is still.
-                if (_capture.Remote) Enqueue(new Frame(FrameType.ControlAlive, []));
+                if (_capture.RemotePeer) Enqueue(new Frame(FrameType.ControlAlive, []));
 
                 // The UDP pixel path: once a second, knock on the peer's candidates until one answers, then keep
                 // the hole open; and let the path lapse after a few seconds of silence. Sealed like any frame,
@@ -1688,7 +1689,7 @@ public sealed class Session : IDisposable
                 // Keep the round trip fresh while control is active, so the diagnostic below samples the live
                 // latency rather than the last idle ping (mouse moves keep _lastSend fresh, so the normal
                 // keepalive ping rarely fires while controlling). A ping is a few bytes at 2 Hz.
-                if ((_capture.Remote || _injector.Active) && now - _lastActivePing > Stopwatch.Frequency / 2)
+                if ((_capture.RemotePeer || _injector.Active) && now - _lastActivePing > Stopwatch.Frequency / 2)
                 {
                     _lastActivePing = now;
                     Enqueue(Frame.Ping(now));
