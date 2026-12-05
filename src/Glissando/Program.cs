@@ -20,6 +20,23 @@ internal static class Program
         return string.IsNullOrEmpty(time) ? info : $"{info} ({time})";
     }
 
+    /// <summary>Load every assembly this program can reach, so none has to come from the exe file later.</summary>
+    private static void PreloadAssemblies()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var todo = new Stack<Assembly>([Assembly.GetExecutingAssembly()]);
+        int loaded = 0, failed = 0;
+        while (todo.Count > 0)
+            foreach (var name in todo.Pop().GetReferencedAssemblies())
+            {
+                if (!seen.Add(name.FullName)) continue;
+                try { todo.Push(Assembly.Load(name)); loaded++; }
+                catch { failed++; }   // a facade that is not shipped, or Windows-only and absent: nothing to keep
+            }
+        Log.Info($"preloaded {loaded} assemblies in {sw.ElapsedMilliseconds} ms ({failed} not available)");
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -130,6 +147,12 @@ internal static class Program
         // sat on screen unclosable while the desktop seemed locked (2026-10-27). Log it and carry on, as its
         // Continue button would.
         Application.ThreadException += (_, e) => Log.Error("UI thread exception (carrying on): " + e.Exception);
+
+        // Unisono replaces Glissando.exe while it runs. A single-file exe reads each assembly out of its own file
+        // the first time it is needed, so after the swap every later first use failed: mirror capture (black
+        // mirrors), and even Exit and Restart (System.Diagnostics.Process) - 2026-12-04 and 2026-12-05. Load every
+        // assembly up front, while the file is still ours; a swap then costs nothing until the next start.
+        Task.Run(PreloadAssemblies);
 
         // "Glissando.exe --exit": stop the instance that runs, for when its tray icon is not there to click.
         if (exitOther)
