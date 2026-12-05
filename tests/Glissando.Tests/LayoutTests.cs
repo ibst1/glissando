@@ -147,12 +147,17 @@ public class LayoutTests
     }
 
     [Fact]
-    public void GapBeyondTolerance_StillDoesNotCross()
+    public void GapBeyondTolerance_CrossesOnlyAsAWormhole()
     {
         MonitorRect[] mine = [new(new Rectangle(100, 0, 100, 92), 1)];
         MonitorRect[] peer = [new(new Rectangle(0, 0, 200, 50), 1)];
         var layout = new Layout(mine, peer, new Point(0, 120)); // peer 28 px below the monitor's bottom
-        Assert.Null(layout.FindCrossing(new Point(150, 91), 0, 1));
+        // The screen straight ahead across the gap: a wormhole crossing (on by default)...
+        Assert.NotNull(layout.FindCrossing(new Point(150, 91), 0, 1));
+        // ...and no crossing at all with wormholes switched off in the settings.
+        Layout.WormholesEnabled = false;
+        try { Assert.Null(layout.FindCrossing(new Point(150, 91), 0, 1)); }
+        finally { Layout.WormholesEnabled = true; }
     }
 
     [Fact]
