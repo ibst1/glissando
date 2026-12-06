@@ -21,6 +21,7 @@ import android.widget.TextView
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var steps: TextView
+    private lateinit var restartInfo: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,6 +34,8 @@ class MainActivity : Activity() {
             setPadding(0, pad / 2, 0, pad / 4)
         }.also { col.addView(it) }
 
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
+        label("Glissando $version", true)
         label("Status", true)
         status = label(Status.text)
         steps = label("")
@@ -93,6 +96,28 @@ class MainActivity : Activity() {
         })
         label("Steg 2 behövs bara om Android gråar ut Glissando i steg 3: appar som inte kommer från Play Butik måste först få \"Tillåt begränsade inställningar\" i Appinfo, menyn med tre prickar uppe till höger.")
 
+        label("Snabbinställningar", true)
+        col.addView(Button(this).apply {
+            text = "Lägg till Glissando i snabbinställningarna"
+            setOnClickListener { addTile() }
+        })
+        label("Rutan slår av och på Glissando från menyn du drar ner från skärmens överkant. Går knappen inte (Android före 13): " +
+            "dra ner menyn helt, tryck på pennan (Redigera) och dra rutan Glissando från de tillgängliga knapparna.")
+
+        label("BankID", true)
+        col.addView(android.widget.CheckBox(this).apply {
+            text = "Stäng av Glissando när BankID öppnas"
+            isChecked = Prefs.pauseForBankId(this@MainActivity)
+            setOnCheckedChangeListener { _, on -> Prefs.setPauseForBankId(this@MainActivity, on) }
+        })
+        label("BankID vägrar fungera när en app får styra skärmen. Glissando stänger därför av sig själv när BankID kommer fram " +
+            "och slås på igen en minut senare (är BankID kvar då, väntar den en minut till).")
+        restartInfo = label("")
+        col.addView(Button(this).apply {
+            text = "Tillåt notis när Glissando ska slås på igen"
+            setOnClickListener { if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2) }
+        })
+
         label("Så används den", true)
         label("Mobilen ligger vid en kant av en skärm på datorn; välj vilken i Glissando på datorn (Inställningar → Mobil). " +
             "Skjut muspekaren mot den kanten så dyker pekaren upp här. Vänsterklick = tryck, håll = långt tryck, dra = svep. " +
@@ -103,8 +128,30 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(col) })
     }
 
+    private fun addTile() {
+        if (Build.VERSION.SDK_INT < 33) {
+            android.widget.Toast.makeText(this, "Dra ner menyn, tryck på pennan och lägg till Glissando.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val sbm = getSystemService(android.app.StatusBarManager::class.java) ?: return
+        sbm.requestAddTileService(
+            android.content.ComponentName(this, GlissandoTile::class.java), "Glissando",
+            android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_mylocation),
+            mainExecutor) { result ->
+            val msg = when (result) {
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Rutan Glissando är tillagd."
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "Rutan finns redan: dra ner menyn helt och bläddra."
+                android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Rutan lades inte till."
+                else -> "Android lade inte till rutan (kod $result). Lägg till den med pennan i menyn."
+            }
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        // Opening Glissando means it is wanted: make sure the service is listed under Tillgänglighet again.
+        Restarter.hideService(this, false)
         Status.listener = { t -> runOnUiThread { status.text = t } }
         status.text = Status.text
         refresh()
@@ -125,9 +172,17 @@ class MainActivity : Activity() {
         val missing = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 31 && (checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != android.content.pm.PackageManager.PERMISSION_GRANTED ||
                 checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)) missing.add("Bluetooth-behörighet (1)")
-        if (GlissandoService.instance == null) missing.add("tillgänglighetstjänsten (3)")
+        if (GlissandoService.instance == null)
+            missing.add(if (Prefs.pausedForBankId(this)) "tillgänglighetstjänsten (3), avstängd för BankID" else "tillgänglighetstjänsten (3)")
         if (Prefs.passphrase(this).isEmpty()) missing.add("lösenfras")
         steps.text = if (missing.isEmpty()) "Allt är på plats." else "Saknas: " + missing.joinToString(", ")
         steps.visibility = View.VISIBLE
+        restartInfo.text = if (Restarter.canSwitchOn(this))
+            "Automatisk påslagning: tillåten."
+        else
+            "Automatisk påslagning: inte tillåten än. Android låter bara en app slå på sin egen tillgänglighetstjänst om den " +
+            "fått rätten via adb från en dator, en gång:\n  adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS\n" +
+            "Utan den får du i stället en notis efter en minut som tar dig till Tillgänglighet. " +
+            "Samma rätt låter rutan Glissando i snabbinställningarna (dra ner från skärmens överkant, pennan, lägg till) slå på tjänsten direkt."
     }
 }
