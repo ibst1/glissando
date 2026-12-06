@@ -229,7 +229,19 @@ class GlissandoService : AccessibilityService() {
             FrameType.PHONE_ENTER -> if (f.payload.size >= 3) enter(f.u16(0) / 65535f, f.payload[2].toInt())
             FrameType.PHONE_MIRROR -> if (f.payload.isNotEmpty()) {
                 if (f.payload[0].toInt() == 0) { MirrorService.instance?.let { MirrorService.stop(this) } }
-                else startMirror(if (f.payload.size >= 5) f.u16(1) else 0, if (f.payload.size >= 5) f.u16(3) else 0)
+                else {
+                    val p = f.payload
+                    var ssid = ""; var pass = ""
+                    if (p.size >= 6) {
+                        val n = p[5].toInt() and 0xFF
+                        if (p.size >= 7 + n) {
+                            ssid = String(p, 6, n, Charsets.UTF_8)
+                            val m = p[6 + n].toInt() and 0xFF
+                            if (p.size >= 7 + n + m) pass = String(p, 7 + n, m, Charsets.UTF_8)
+                        }
+                    }
+                    startMirror(if (p.size >= 5) f.u16(1) else 0, if (p.size >= 5) f.u16(3) else 0, ssid, pass)
+                }
             }
             FrameType.LEAVE -> leave()
             FrameType.MOUSE_MOVE -> if (active && f.payload.size >= 4) move(f.i16(0), f.i16(2))
@@ -367,14 +379,16 @@ class GlissandoService : AccessibilityService() {
 
     /** The PC asked for the screen: Android's sharing dialog comes up (an accessibility service may open it from
      *  the background). Already sharing: just say where to connect again. */
-    fun startMirror(maxW: Int, maxH: Int) {
+    fun startMirror(maxW: Int, maxH: Int, ssid: String = "", pass: String = "") {
         val m = MirrorService.instance
-        if (m != null) { m.handler.post { m.announce() }; return }
+        if (m != null) { m.handler.post { m.joinWifi(ssid, pass); m.announce() }; return }
         try {
             startActivity(android.content.Intent(this, MirrorActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 .putExtra(MirrorActivity.EXTRA_MAX_W, maxW)
-                .putExtra(MirrorActivity.EXTRA_MAX_H, maxH))
+                .putExtra(MirrorActivity.EXTRA_MAX_H, maxH)
+                .putExtra(MirrorActivity.EXTRA_SSID, ssid)
+                .putExtra(MirrorActivity.EXTRA_PASS, pass))
             Status.set("tryck på Starta för att visa skärmen på datorn")
         } catch (e: Exception) {
             Log.w(TAG, "mirror dialog: ${e.message}")

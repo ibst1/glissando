@@ -42,6 +42,8 @@ public sealed class PhoneLink : IDisposable
     public static PhoneLink? Current { get; private set; }
 
     public event Action? StateChanged;
+    /// <summary>The phone's PhoneMirrorState payload (sharing its screen or not, and where), on the Bluetooth thread.</summary>
+    public event Action<byte[]>? MirrorStateReceived;
     public bool Authenticated { get; private set; }
     public string PhoneName { get; private set; } = "";
     public Size PhoneScreen { get; private set; }
@@ -233,8 +235,14 @@ public sealed class PhoneLink : IDisposable
             case FrameType.Ping:
                 Send(Frame.Pong(f.Payload));
                 break;
+            case FrameType.PhoneMirrorState:
+                if (Authenticated) MirrorStateReceived?.Invoke(f.Payload);
+                break;
         }
     }
+
+    /// <summary>A frame about the phone's screen (PhoneMirror), over Bluetooth.</summary>
+    public void SendMirror(Frame f) => Send(f);
 
     private async Task KeepAliveAsync(CancellationToken ct)
     {

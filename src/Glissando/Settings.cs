@@ -150,6 +150,10 @@ public sealed class Settings
     /// <summary>The screen (Windows' display number) whose edge leads to the phone; 0 = any screen's outer edge on that side.</summary>
     public int PhoneMonitor { get; set; }
 
+    /// <summary>Show the phone's screen over a Wi-Fi Direct network this PC starts for it (Phone/WiFiDirectGroup.cs),
+    /// so it works where the PC and the phone share no network (at work). Off: only a home network or a cable.</summary>
+    public bool PhoneWiFiDirect { get; set; } = true;
+
     /// <summary>Print on both sides of the paper: files chosen in the tray menu and those in the print folder itself.</summary>
     public bool PrintTwoSided { get; set; }
 

@@ -79,4 +79,24 @@ public class PhoneTests
         Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, left));
         Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, []));
     }
+
+    [Fact]
+    public void Nv12_limited_range_turns_into_black_white_and_red()
+    {
+        // 4x2 picture: Y plane (stride 4, 2 rows), then one row of interleaved U/V for the two 2x2 blocks.
+        // Left block black (16) and white (235) on grey chroma; right block BT.709 red (Y 63, U 102, V 240).
+        byte[] nv12 =
+        [
+            16, 235, 63, 63,
+            16, 235, 63, 63,
+            128, 128, 102, 240,
+        ];
+        var px = H264Decoder.Nv12ToBgra(nv12, 4, 2, 4, 2);
+        Assert.Equal(0xFF000000u, px[0]);
+        Assert.Equal(0xFFFFFFFFu, px[1]);
+        uint red = px[2];
+        Assert.True(((red >> 16) & 0xFF) >= 250, $"R of {red:X8}");
+        Assert.True(((red >> 8) & 0xFF) <= 5, $"G of {red:X8}");
+        Assert.True((red & 0xFF) <= 5, $"B of {red:X8}");
+    }
 }

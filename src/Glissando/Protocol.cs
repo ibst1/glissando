@@ -55,6 +55,18 @@ public enum FrameType : byte
     PhoneEnter = 61,     // along(u16, 0..65535 along the phone's edge) dir(1): this PC's cursor went over to the phone
     PhoneReturn = 62,    // along(u16) dir(1): the phone's pointer went back over its edge toward this PC
     PhoneKey = 63,        // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) + the typed text (UTF-8)
+    // The phone's screen in a window here (Phone/PhoneScreen.cs). Asked for and found over Bluetooth; the picture and
+    // the window's input go over TCP (Wi-Fi Direct or a home network), sealed on channel 3.
+    PhoneMirror = 64,      // PC->phone (BLE): op(1: 1 start, 0 stop) [start: maxW(u16) maxH(u16)]
+    PhoneMirrorState = 65, // phone->PC (BLE): state(1: 0 off, 1 ready, 2 declined, 3 failed) [ready: port(u16) token(16) n(1) ipv4(4)*n]
+    MirrorHello = 66,      // PC->phone (TCP): token(16) nonce(16) maxW(u16) maxH(u16)
+    MirrorHelloAck = 67,   // phone->PC (TCP): nonce(16)
+    MirrorVideo = 68,      // phone->PC (TCP): flags(1: bit0 key frame) w(u16) h(u16) + H.264 Annex B
+    MirrorTouch = 69,      // PC->phone (TCP): action(1: 0 down, 1 move, 2 up) x(u16) y(u16), 0..65535 over the picture
+    MirrorScroll = 70,     // PC->phone (TCP): x(u16) y(u16) vertical(i16) horizontal(i16), 120 per wheel notch
+    MirrorButton = 71,     // PC->phone (TCP): 1 back, 2 home, 3 recent apps
+    MirrorSize = 72,       // PC->phone (TCP): maxW(u16) maxH(u16): this window's size; the phone re-encodes to fit
+    MirrorKeyframe = 73,   // PC->phone (TCP): empty: send a key frame now
 }
 
 public readonly record struct Frame(FrameType Type, byte[] Payload)
@@ -513,11 +525,23 @@ public sealed class Crypto : IDisposable
     public Crypto(string passphrase, bool isCentral, byte channel = 0)
     {
         _channel = channel;
-        var key = Rfc2898DeriveBytes.Pbkdf2(passphrase, Salt, 200_000, HashAlgorithmName.SHA256, 32);
+        var key = DeriveKey(passphrase);
         _aes = new AesGcm(key, 16);
         _dirSend = isCentral ? (byte)1 : (byte)2;
         _dirRecv = isCentral ? (byte)2 : (byte)1;
         _sendCounter = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() << 12;
+    }
+
+    // The last passphrase's key: PBKDF2's 200 000 rounds take a second, and the phone's screen opens a fresh Crypto
+    // (channel 3) for every connection.
+    private static (string pass, byte[] key)? _lastKey;
+    private static byte[] DeriveKey(string passphrase)
+    {
+        var last = _lastKey;
+        if (last is { } l && l.pass == passphrase) return l.key;
+        var key = Rfc2898DeriveBytes.Pbkdf2(passphrase, Salt, 200_000, HashAlgorithmName.SHA256, 32);
+        _lastKey = (passphrase, key);
+        return key;
     }
 
     public byte[] Seal(ReadOnlySpan<byte> plain)

@@ -16,6 +16,8 @@ class MirrorActivity : Activity() {
     companion object {
         const val EXTRA_MAX_W = "maxW"
         const val EXTRA_MAX_H = "maxH"
+        const val EXTRA_SSID = "ssid"
+        const val EXTRA_PASS = "pass"
         private const val REQUEST = 1
     }
 
@@ -42,6 +44,8 @@ class MirrorActivity : Activity() {
                 .putExtra(MirrorService.EXTRA_DATA, data)
                 .putExtra(EXTRA_MAX_W, intent.getIntExtra(EXTRA_MAX_W, 0))
                 .putExtra(EXTRA_MAX_H, intent.getIntExtra(EXTRA_MAX_H, 0))
+                .putExtra(EXTRA_SSID, intent.getStringExtra(EXTRA_SSID) ?: "")
+                .putExtra(EXTRA_PASS, intent.getStringExtra(EXTRA_PASS) ?: "")
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
         } else {
             Status.set("delning av skärmen avböjd")

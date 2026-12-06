@@ -129,7 +129,9 @@ class MirrorService : Service() {
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java) else intent?.getParcelableExtra(EXTRA_DATA)
         intent?.getIntExtra(MirrorActivity.EXTRA_MAX_W, 0)?.let { if (it > 0) boxW = it }
         intent?.getIntExtra(MirrorActivity.EXTRA_MAX_H, 0)?.let { if (it > 0) boxH = it }
-        handler.post { begin(code, data) }
+        val ssid = intent?.getStringExtra(MirrorActivity.EXTRA_SSID) ?: ""
+        val pass = intent?.getStringExtra(MirrorActivity.EXTRA_PASS) ?: ""
+        handler.post { begin(code, data); joinWifi(ssid, pass) }
         return START_NOT_STICKY
     }
 
@@ -190,6 +192,7 @@ class MirrorService : Service() {
         try { projection?.stop() } catch (_: Exception) {}
         projection = null
         if (Build.VERSION.SDK_INT < 34) try { getSystemService(DisplayManager::class.java)!!.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
+        leaveWifi()
         GlissandoService.instance?.sendMirrorState(STATE_OFF)
         main.post { Status.set(GlissandoService.instance?.statusLine() ?: "delningen av skärmen är slut") }
         try { if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true) } catch (_: Exception) {}
@@ -233,6 +236,50 @@ class MirrorService : Service() {
         }
     }
 
+    // ---- the PC's Wi-Fi Direct network (on [handler]) ----
+
+    private var wifiCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var wifiSsid = ""
+
+    /** Join the Wi-Fi network the PC starts for the phone (Windows' Wi-Fi Direct group in legacy mode), beside the
+     *  phone's own Wi-Fi and mobile data: a network for Glissando alone, without internet. Android asks the user
+     *  the first time and remembers the answer for this exact network. Then the PC is told the new address. */
+    fun joinWifi(ssid: String, pass: String) {
+        if (stopped || ssid.isEmpty() || Build.VERSION.SDK_INT < 29) return
+        if (ssid == wifiSsid && wifiCallback != null) return
+        leaveWifi()
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)!!
+        val spec = android.net.wifi.WifiNetworkSpecifier.Builder().setSsid(ssid).apply { if (pass.isNotEmpty()) setWpa2Passphrase(pass) }.build()
+        val req = android.net.NetworkRequest.Builder()
+            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(spec)
+            .build()
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                Log.i(TAG, "joined $ssid")
+                // The address comes a moment after the network; announce now and once more shortly after.
+                handler.postDelayed({ announce() }, 300)
+                handler.postDelayed({ announce() }, 2_000)
+            }
+            override fun onUnavailable() { Log.i(TAG, "could not join $ssid") }
+            override fun onLost(network: android.net.Network) { Log.i(TAG, "left $ssid") }
+        }
+        try {
+            cm.requestNetwork(req, cb, handler)
+            wifiCallback = cb
+            wifiSsid = ssid
+            Log.i(TAG, "asking to join $ssid")
+        } catch (e: Exception) { Log.w(TAG, "join $ssid: ${e.message}") }
+    }
+
+    private fun leaveWifi() {
+        val cb = wifiCallback ?: return
+        wifiCallback = null
+        wifiSsid = ""
+        try { getSystemService(android.net.ConnectivityManager::class.java)!!.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+    }
+
     // ---- the encoder (on [handler]) ----
 
     /** The encoder's size: the content scaled to fit the PC's window, never above the content's own size, and a
@@ -259,6 +306,12 @@ class MirrorService : Service() {
             setInteger(MediaFormat.KEY_PRIORITY, 0)                  // real time
             if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LATENCY, 1)
+            // What the PC's decoder assumes (H264Decoder.Nv12ToBgra): BT.709, limited range.
+            if (Build.VERSION.SDK_INT >= 24) {
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
         }
         val c: MediaCodec
         val s: Surface

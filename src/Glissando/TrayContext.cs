@@ -69,6 +69,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
     private Phone.PhoneLink? _phone;
+    private readonly ToolStripMenuItem _phoneScreenItem;
     private readonly Printing.PrintFolder _printFolder;
     private readonly System.Threading.Timer _outboxWatch;
     private int _filesSent;
@@ -140,10 +141,21 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _mirrorListItem.DropDownOpening += (_, _) => RebuildMirrorList();
         _mirrorListItem.DropDown.Closing += (_, e) => { if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true; };
         _printItem = new ToolStripMenuItem("Print on the other PC");
+        _phoneScreenItem = new ToolStripMenuItem("Show the phone's screen") { Visible = false };
+        _phoneScreenItem.Click += (_, _) =>
+        {
+            if (Phone.PhoneScreen.Current is { } open) open.Dispose();
+            else if (_phone is { Authenticated: true } ph) Phone.PhoneScreen.Open(_settings, ph);
+        };
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
         var menu = _menu = new ContextMenuStrip();
-        menu.Opening += (_, _) => { RebuildMirrorStopItems(); RebuildPrintMenu(); RebuildNetworkItems(); };
+        menu.Opening += (_, _) =>
+        {
+            RebuildMirrorStopItems(); RebuildPrintMenu(); RebuildNetworkItems();
+            _phoneScreenItem.Visible = _phone?.Authenticated == true || Phone.PhoneScreen.Current != null;
+            _phoneScreenItem.Text = Phone.PhoneScreen.Current != null ? "Close the phone's screen" : "Show the phone's screen";
+        };
         menu.Items.Add(new ToolStripMenuItem($"Glissando {Program.VersionLong}") { Enabled = false });
         menu.Items.Add(_status);
         menu.Items.Add(_bluetoothItem);
@@ -151,6 +163,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(_lockItem);
         menu.Items.Add(_mirrorItem);
         menu.Items.Add(_mirrorListItem);
+        menu.Items.Add(_phoneScreenItem);
         menu.Items.Add(_printItem);
         menu.Items.Add("Send files to the other PC...", null, (_, _) => SendFilesDialog());
         _networkSeparator = new ToolStripSeparator { Visible = false };
@@ -847,6 +860,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
     private void StartPhone()
     {
+        Phone.PhoneScreen.Current?.Dispose();
         _phone?.Dispose();
         _phone = null;
         _capture.CanEnterPhone = null;
@@ -855,6 +869,12 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         var phone = _phone = new Phone.PhoneLink(_settings, _capture, _injector);
         _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
         _injector.CanRelayToPhone = () => phone.Authenticated && !_session.LocalLocked;
+        // The phone started sharing its screen from its own button: open the window for it.
+        phone.MirrorStateReceived += state =>
+        {
+            if (state.Length > 0 && state[0] == 1 && Phone.PhoneScreen.Current == null)
+                _window.BeginInvoke(() => Phone.PhoneScreen.OnUnaskedReady(_settings, phone, state));
+        };
         phone.Start();
     }
 
@@ -892,6 +912,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             InstanceSignals.Dispose();
             CloseAllMirrorReceivers();
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            Phone.PhoneScreen.Current?.Dispose();
             _phone?.Dispose();
             _session.Dispose();
             _capture.Dispose();

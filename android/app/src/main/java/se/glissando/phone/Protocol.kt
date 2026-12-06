@@ -26,7 +26,7 @@ object FrameType {
 
     // The phone's screen on the PC (MirrorService). Started and found over Bluetooth; the picture and the input in
     // its window travel over TCP (Wi-Fi Direct or a home network), sealed on channel 3.
-    const val PHONE_MIRROR = 64        // PC->phone (BLE): op(1: 1 start, 0 stop) [start: maxW(u16) maxH(u16)]
+    const val PHONE_MIRROR = 64        // PC->phone (BLE): op(1: 1 start, 0 stop) [start: maxW(u16) maxH(u16) n(1) Wi-Fi Direct name, n(1) its password]
     const val PHONE_MIRROR_STATE = 65  // phone->PC (BLE): state(1: 0 off, 1 ready, 2 declined, 3 failed) [ready: port(u16) token(16) n(1) ipv4(4)*n]
     const val MIRROR_HELLO = 66        // PC->phone (TCP): token(16) nonce(16) maxW(u16) maxH(u16)
     const val MIRROR_HELLO_ACK = 67    // phone->PC (TCP): nonce(16)
