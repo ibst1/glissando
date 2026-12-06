@@ -34,6 +34,8 @@ class MainActivity : Activity() {
             setPadding(0, pad / 2, 0, pad / 4)
         }.also { col.addView(it) }
 
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
+        label("Glissando $version", true)
         label("Status", true)
         status = label(Status.text)
         steps = label("")
