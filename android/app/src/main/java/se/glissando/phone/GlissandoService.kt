@@ -203,6 +203,8 @@ class GlissandoService : AccessibilityService() {
             FrameType.HELLO_ACK -> if (f.payload.contentEquals(myNonce) && !authenticated) {
                 authenticated = true
                 Status.set("ihopkopplad med $pcName")
+                // Sharing the screen already (the link dropped and came back): tell the PC where again.
+                MirrorService.instance?.let { m -> m.handler.post { m.announce() } }
             }
             FrameType.PING -> send(FrameType.PONG, f.payload)
             FrameType.BYE -> { leave(); authenticated = false; Status.set("$pcName har stängt av") }
@@ -225,6 +227,10 @@ class GlissandoService : AccessibilityService() {
     private fun control(f: Frame) {
         when (f.type) {
             FrameType.PHONE_ENTER -> if (f.payload.size >= 3) enter(f.u16(0) / 65535f, f.payload[2].toInt())
+            FrameType.PHONE_MIRROR -> if (f.payload.isNotEmpty()) {
+                if (f.payload[0].toInt() == 0) { MirrorService.instance?.let { MirrorService.stop(this) } }
+                else startMirror(if (f.payload.size >= 5) f.u16(1) else 0, if (f.payload.size >= 5) f.u16(3) else 0)
+            }
             FrameType.LEAVE -> leave()
             FrameType.MOUSE_MOVE -> if (active && f.payload.size >= 4) move(f.i16(0), f.i16(2))
             FrameType.MOUSE_BUTTON -> if (active && f.payload.size >= 2) button(f.payload[0].toInt(), f.payload[1].toInt() != 0)
@@ -356,6 +362,70 @@ class GlissandoService : AccessibilityService() {
             gesture(path, 220)
         }, 40)
     }
+
+    // ---- the screen on the PC (MirrorService) ----
+
+    /** The PC asked for the screen: Android's sharing dialog comes up (an accessibility service may open it from
+     *  the background). Already sharing: just say where to connect again. */
+    fun startMirror(maxW: Int, maxH: Int) {
+        val m = MirrorService.instance
+        if (m != null) { m.handler.post { m.announce() }; return }
+        try {
+            startActivity(android.content.Intent(this, MirrorActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .putExtra(MirrorActivity.EXTRA_MAX_W, maxW)
+                .putExtra(MirrorActivity.EXTRA_MAX_H, maxH))
+            Status.set("tryck på Starta för att visa skärmen på datorn")
+        } catch (e: Exception) {
+            Log.w(TAG, "mirror dialog: ${e.message}")
+            sendMirrorState(MirrorService.STATE_FAILED)
+        }
+    }
+
+    /** Any thread. */
+    fun sendMirrorState(state: Int, port: Int = 0, token: ByteArray? = null, addresses: List<ByteArray> = emptyList()) {
+        var p = byteArrayOf(state.toByte())
+        if (state == MirrorService.STATE_READY && token != null) {
+            p += Frame.u16Bytes(port) + token + byteArrayOf(addresses.size.toByte())
+            for (a in addresses) p += a
+        }
+        main.post { if (authenticated) send(FrameType.PHONE_MIRROR_STATE, p) }
+    }
+
+    /** The link's key on channel 3, for the screen's TCP connection. */
+    fun mirrorCrypto(): Crypto? = crypto?.onChannel(3)
+
+    fun statusLine(): String = if (authenticated) "ihopkopplad med $pcName" else "väntar på datorn"
+
+    fun playStroke(pts: List<Triple<Float, Float, Long>>) { if (pts.isNotEmpty()) replay(pts) }
+
+    /** The wheel over the PC's picture of the phone: a swipe at that point, as [wheel] does at the pointer. */
+    fun scrollAt(px: Float, py: Float, v: Int, hz: Int) {
+        if (!::pointer.isInitialized) return
+        val size = pointer.screenSize()
+        val sw = size.x; val sh = size.y
+        val path = Path()
+        if (v != 0) {
+            val d = (v / 120f * sh / 8f).coerceIn(-sh * 0.6f, sh * 0.6f)
+            val y0 = (py - d / 2).coerceIn(2f, sh - 3f)
+            path.moveTo(px, y0); path.lineTo(px, (y0 + d).coerceIn(2f, sh - 3f))
+        } else if (hz != 0) {
+            val d = (hz / 120f * sw / 6f).coerceIn(-sw * 0.6f, sw * 0.6f)
+            val x0 = (px + d / 2).coerceIn(2f, sw - 3f)
+            path.moveTo(x0, py); path.lineTo((x0 - d).coerceIn(2f, sw - 3f), py)
+        } else return
+        gesture(path, 220)
+    }
+
+    fun mirrorButton(b: Int) {
+        when (b) {
+            1 -> performGlobalAction(GLOBAL_ACTION_BACK)
+            2 -> performGlobalAction(GLOBAL_ACTION_HOME)
+            3 -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+        }
+    }
+
+    fun mirrorKey(vk: Int, flags: Int, text: String) = key(vk, flags, text)
 
     // ---- keyboard ----
 

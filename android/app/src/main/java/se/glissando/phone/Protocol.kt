@@ -23,6 +23,19 @@ object FrameType {
     const val PHONE_ENTER = 61    // along(u16: 0..65535 along the edge) dir(1: the PC cursor's travel direction)
     const val PHONE_RETURN = 62   // along(u16) dir(1: the travel direction back toward the PC)
     const val PHONE_KEY = 63      // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) text(UTF-8)
+
+    // The phone's screen on the PC (MirrorService). Started and found over Bluetooth; the picture and the input in
+    // its window travel over TCP (Wi-Fi Direct or a home network), sealed on channel 3.
+    const val PHONE_MIRROR = 64        // PC->phone (BLE): op(1: 1 start, 0 stop) [start: maxW(u16) maxH(u16)]
+    const val PHONE_MIRROR_STATE = 65  // phone->PC (BLE): state(1: 0 off, 1 ready, 2 declined, 3 failed) [ready: port(u16) token(16) n(1) ipv4(4)*n]
+    const val MIRROR_HELLO = 66        // PC->phone (TCP): token(16) nonce(16) maxW(u16) maxH(u16)
+    const val MIRROR_HELLO_ACK = 67    // phone->PC (TCP): nonce(16)
+    const val MIRROR_VIDEO = 68        // phone->PC (TCP): flags(1: bit0 key frame) w(u16) h(u16) + H.264 Annex B
+    const val MIRROR_TOUCH = 69        // PC->phone (TCP): action(1: 0 down, 1 move, 2 up) x(u16) y(u16), 0..65535 over the picture
+    const val MIRROR_SCROLL = 70       // PC->phone (TCP): x(u16) y(u16) vertical(i16) horizontal(i16), 120 per wheel notch
+    const val MIRROR_BUTTON = 71       // PC->phone (TCP): 1 back, 2 home, 3 recent apps
+    const val MIRROR_SIZE = 72         // PC->phone (TCP): maxW(u16) maxH(u16): the viewer's window; the picture is re-encoded to fit
+    const val MIRROR_KEYFRAME = 73     // PC->phone (TCP): empty: send a key frame now
 }
 
 /** Travel directions, as Glissando's Dir enum. */
@@ -45,6 +58,8 @@ class Frame(val type: Int, val payload: ByteArray) {
             if (plain.isEmpty()) null else Frame(plain[0].toInt() and 0xFF, plain.copyOfRange(1, plain.size))
 
         fun u16Bytes(v: Int) = byteArrayOf((v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte())
+        fun u16(b: ByteArray, o: Int): Int = (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
+        fun i16(b: ByteArray, o: Int): Int = u16(b, o).toShort().toInt()
     }
 }
 
@@ -76,8 +91,12 @@ object Passphrases {
  * (direction 1), the phone the peripheral (2), and the phone link is channel 2, so its nonces never meet the
  * PC-to-PC link's under the same key.
  */
-class Crypto(passphrase: String, private val channel: Byte = 2) {
-    private val key = SecretKeySpec(pbkdf2(passphrase.toByteArray(Charsets.UTF_8), "Glissando-v1".toByteArray(Charsets.US_ASCII), 200_000), "AES")
+class Crypto(private val key: SecretKeySpec, private val channel: Byte = 2) {
+    constructor(passphrase: String, channel: Byte = 2) :
+        this(SecretKeySpec(pbkdf2(passphrase.toByteArray(Charsets.UTF_8), "Glissando-v1".toByteArray(Charsets.US_ASCII), 200_000), "AES"), channel)
+
+    /** The same key on another channel (no second PBKDF2), with its own counters. */
+    fun onChannel(ch: Byte) = Crypto(key, ch)
     private var sendCounter = System.currentTimeMillis() shl 12
     private var highest = -1L
     private var window = 0UL
@@ -120,6 +139,7 @@ class Crypto(passphrase: String, private val channel: Byte = 2) {
     }
 
     companion object {
+        const val OVERHEAD = 8 + 16
         private const val DIR_SEND: Byte = 2
         private const val DIR_RECV: Byte = 1
         private val random = SecureRandom()
