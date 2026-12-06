@@ -68,7 +68,6 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorItem;
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
-    private readonly ToolStripMenuItem _phoneItem;
     private Phone.PhoneLink? _phone;
     private readonly Printing.PrintFolder _printFolder;
     private readonly System.Threading.Timer _outboxWatch;
@@ -141,9 +140,6 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _mirrorListItem.DropDownOpening += (_, _) => RebuildMirrorList();
         _mirrorListItem.DropDown.Closing += (_, e) => { if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true; };
         _printItem = new ToolStripMenuItem("Print on the other PC");
-        _phoneItem = new ToolStripMenuItem("Phone");
-        _phoneItem.DropDownItems.Add(new ToolStripMenuItem("(none)") { Enabled = false });   // so the arrow shows
-        _phoneItem.DropDownOpening += (_, _) => RebuildPhoneMenu();
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
         var menu = _menu = new ContextMenuStrip();
@@ -157,7 +153,6 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(_mirrorListItem);
         menu.Items.Add(_printItem);
         menu.Items.Add("Send files to the other PC...", null, (_, _) => SendFilesDialog());
-        menu.Items.Add(_phoneItem);
         _networkSeparator = new ToolStripSeparator { Visible = false };
         menu.Items.Add(_networkSeparator);
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
@@ -823,6 +818,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.UdpMirror = working.UdpMirror;
         _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
+        bool phoneChanged = working.PhoneEnabled != _settings.PhoneEnabled;
+        _settings.PhoneEnabled = working.PhoneEnabled;   // added or removed on the Screens tab, and nowhere else
         _settings.PhoneEdge = working.PhoneEdge;      // dragged on the Screens tab
         _settings.PhoneMonitor = working.PhoneMonitor;
         _settings.Placements = working.Placements;
@@ -839,6 +836,11 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             return;
         }
         _session.ApplySettings();
+        if (phoneChanged)
+        {
+            Log.Info($"phone {(_settings.PhoneEnabled ? "added" : "removed")} on the Screens tab");
+            StartPhone();
+        }
     }
 
     // ---- the phone (Glissando's Android app) ----
@@ -853,31 +855,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         var phone = _phone = new Phone.PhoneLink(_settings, _capture, _injector);
         _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
         _injector.CanRelayToPhone = () => phone.Authenticated && !_session.LocalLocked;
-        phone.StateChanged += () => _window.BeginInvoke(() =>
-        {
-            if (_phoneItem.DropDown.Visible) RebuildPhoneMenu();
-        });
         phone.Start();
-    }
-
-    private void RebuildPhoneMenu()
-    {
-        foreach (ToolStripItem old in _phoneItem.DropDownItems.Cast<ToolStripItem>().ToList()) old.Dispose();
-        _phoneItem.DropDownItems.Clear();
-        var items = _phoneItem.DropDownItems;
-        items.Add(new ToolStripMenuItem(_phone?.Describe() ?? "Phone: off") { Enabled = false });
-        var use = new ToolStripMenuItem("Use a phone with Glissando's Android app") { Checked = _settings.PhoneEnabled };
-        use.Click += (_, _) =>
-        {
-            _settings.PhoneEnabled = !_settings.PhoneEnabled;
-            try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
-            Log.Info($"phone {(_settings.PhoneEnabled ? "on" : "off")}");
-            StartPhone();
-        };
-        items.Add(use);
-        var place = new ToolStripMenuItem("Where the phone lies: drag it on the Screens tab...");
-        place.Click += (_, _) => OpenSettings();
-        items.Add(place);
     }
 
     private static void OpenPath(string path)

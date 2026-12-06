@@ -149,8 +149,12 @@ internal sealed class PlacementCanvas : Control
     }
 
     /// <summary>The free edge of my screens nearest to a point (world pixels): where a dropped phone goes. An edge
-    /// another of my screens continues past is not free.</summary>
-    internal static (Dir Edge, int Number)? NearestFreeEdge(MonitorRect[] mine, Point p)
+    /// another of my screens continues past is not free, nor one the other PC's screens (<paramref name="taken"/>)
+    /// stand against; only if every edge is taken that way may the phone share one with the other PC.</summary>
+    internal static (Dir Edge, int Number)? NearestFreeEdge(MonitorRect[] mine, Point p, MonitorRect[]? taken = null)
+        => Nearest(mine, p, taken ?? []) ?? Nearest(mine, p, []);
+
+    private static (Dir Edge, int Number)? Nearest(MonitorRect[] mine, Point p, MonitorRect[] taken)
     {
         (Dir, int)? best = null;
         double bestD = double.MaxValue;
@@ -167,11 +171,49 @@ internal sealed class PlacementCanvas : Control
                     _ => new Point(r.X + r.Width / 2, r.Bottom),
                 };
                 if (mine.Any(o => o.Bounds.Contains(mid))) continue;
+                if (taken.Any(o => o.Bounds.Contains(mid))) continue;
                 double dist = Math.Sqrt(Math.Pow(p.X - mid.X, 2) + Math.Pow(p.Y - mid.Y, 2));
                 if (dist < bestD) { bestD = dist; best = (d, m.Number); }
             }
         }
         return best;
+    }
+
+    /// <summary>Where a newly added phone goes: the free edge on the far side of my screens from the other PC's
+    /// (to the right when there are none of them).</summary>
+    internal static (Dir Edge, int Number)? FirstPhonePlace(MonitorRect[] mine, MonitorRect[] peer)
+    {
+        if (mine.Length == 0) return null;
+        var me = Glissando.Layout.Union(mine);
+        var c = new Point(me.X + me.Width / 2, me.Y + me.Height / 2);
+        int dx = 1, dy = 0;
+        if (peer.Length > 0)
+        {
+            var other = Glissando.Layout.Union(peer);
+            dx = c.X - (other.X + other.Width / 2);
+            dy = c.Y - (other.Y + other.Height / 2);
+            if (dx == 0 && dy == 0) dx = 1;
+        }
+        // Far beyond my screens in that direction, so the nearest free edge is the one facing it.
+        double len = Math.Sqrt((double)dx * dx + (double)dy * dy), far = 4.0 * Math.Max(me.Width, me.Height);
+        var target = new Point(c.X + (int)(dx / len * far), c.Y + (int)(dy / len * far));
+        return NearestFreeEdge(mine, target, peer);
+    }
+
+    /// <summary>Puts a phone on the canvas (Add phone on the Screens tab).</summary>
+    public void AddPhone()
+    {
+        var layout = Current;
+        var place = FirstPhonePlace(layout.MineInWorld(), layout.PeerInMine()) ?? (Dir.Right, 0);
+        Phone = place;
+        PhoneMoved?.Invoke(place.Edge, place.Number);
+        Invalidate();
+    }
+
+    public void RemovePhone()
+    {
+        Phone = null;
+        Invalidate();
     }
 
     /// <summary>The phone's box in world pixels as it is drawn now (dragged, or where it is placed); null = none.</summary>
@@ -421,7 +463,7 @@ internal sealed class PlacementCanvas : Control
         base.OnMouseUp(e);
         if (_drag == DragKind.Phone)
         {
-            if (NearestFreeEdge(Current.MineInWorld(), _phoneDragCenter) is { } place)
+            if (NearestFreeEdge(Current.MineInWorld(), _phoneDragCenter, Current.PeerInMine()) is { } place)
             {
                 Phone = place;
                 PhoneMoved?.Invoke(place.Edge, place.Number);
@@ -588,6 +630,7 @@ internal sealed class SettingsForm : Form
     private string _originalShifts = "";
     private bool _syncing;
     private readonly Button _join = new() { Text = "Join its screens", AutoSize = true, Margin = new Padding(6, 0, 0, 0) };
+    private readonly Button _phoneButton = new() { AutoSize = true, Margin = new Padding(6, 0, 0, 0) };
     private readonly Button _joinMine = new() { Text = "Join this PC's screens", AutoSize = true, Margin = new Padding(6, 0, 0, 0) };
     private readonly Label _identifyNote = new() { AutoSize = true, MaximumSize = new Size(TextWidth - 90, 0), ForeColor = SystemColors.GrayText, Padding = new Padding(6, 0, 0, 0) };
 
@@ -733,13 +776,34 @@ internal sealed class SettingsForm : Form
         _canvas.PeerShift = initial.PeerShift;
         _canvas.PlacementChanged += () => SyncFromCanvas();
         _canvas.MineArranged += ArrangeMine;
-        if (working.PhoneEnabled)
-        {
-            _canvas.Phone = (working.PhoneEdge, working.PhoneMonitor);
-            _canvas.PhoneLinked = Phone.PhoneLink.Current?.Authenticated ?? false;
-            if (Phone.PhoneLink.Current is { PhoneName: not "" } pl) _canvas.PhoneName = pl.PhoneName;
-        }
+        // The phone: added here once and kept (scanned for, at every start) until removed here; where it lies is
+        // set by dragging it. There is no switch for it anywhere else.
+        if (working.PhoneEnabled) _canvas.Phone = (working.PhoneEdge, working.PhoneMonitor);
         _canvas.PhoneMoved += (edge, number) => { working.PhoneEdge = edge; working.PhoneMonitor = number; };
+        void ShowPhoneState()
+        {
+            var link = Phone.PhoneLink.Current;
+            _canvas.PhoneLinked = link?.Authenticated ?? false;
+            if (link is { PhoneName: not "" }) _canvas.PhoneName = link.PhoneName;
+            _phoneButton.Text = working.PhoneEnabled ? "Remove phone" : "Add phone";
+            _tips.SetToolTip(_phoneButton, working.PhoneEnabled
+                ? (link != null ? link.Describe() + ". " : "") + "Removing it stops Glissando looking for the phone (after Save)."
+                : "Use a phone running Glissando's Android app as one more screen, beside this PC's. Drag it to the edge where it lies.");
+            _canvas.Invalidate();
+        }
+        ShowPhoneState();
+        _phoneButton.Click += (_, _) =>
+        {
+            working.PhoneEnabled = !working.PhoneEnabled;
+            if (working.PhoneEnabled) _canvas.AddPhone(); else _canvas.RemovePhone();
+            ShowPhoneState();
+        };
+        if (Phone.PhoneLink.Current is { } watched)
+        {
+            Action changed = () => { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(ShowPhoneState)); };
+            watched.StateChanged += changed;
+            FormClosed += (_, _) => watched.StateChanged -= changed;
+        }
         var canvasHost = new Panel { Dock = DockStyle.Fill, MinimumSize = new Size(0, 150), Margin = new Padding(0, 2, 0, 4), BorderStyle = BorderStyle.FixedSingle };
         canvasHost.Controls.Add(_canvas);
         layout.Controls.Add(canvasHost);
@@ -760,11 +824,13 @@ internal sealed class SettingsForm : Form
         _joinMine.Click += (_, _) => { _canvas.JoinMyScreens(); UpdateJoin(); };
         _tips.SetToolTip(_joinMine, "Draw this PC's screens where Windows has them, none moved on its own");
         toolRow.Controls.Add(_joinMine);
+        toolRow.Controls.Add(_phoneButton);
         toolRow.Controls.Add(_identifyNote);
         layout.Controls.Add(toolRow);
         UpdateJoin();
         layout.Controls.Add(Note("Left button: drag all the blue screens (the other PC) or all the dark ones (this PC) together. "
-            + "Right button: drag one screen - one of the other PC's on its own, or one of this PC's, which rearranges them in Windows as Display settings does."));
+            + "Right button: drag one screen - one of the other PC's on its own, or one of this PC's, which rearranges them in Windows as Display settings does. "
+            + "Add phone puts a phone with Glissando's Android app beside this PC's screens (purple); drag it to the edge where it lies. It stays added until you remove it."));
 
         var placeRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
         placeRow.Controls.Add(new Label { Text = "Other PC's top-left corner, in this PC's pixels:  X", AutoSize = true, Padding = new Padding(0, 6, 4, 0) });

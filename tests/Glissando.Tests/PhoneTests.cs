@@ -58,4 +58,25 @@ public class PhoneTests
         Assert.Equal(Dir.Down, top.Dir);
         Assert.Equal(new Point(0, 0), top.Target);
     }
+
+    [Fact]
+    public void A_dropped_phone_avoids_the_edge_the_other_PC_stands_against()
+    {
+        MonitorRect[] peer = [new(new Rectangle(4480, 0, 1920, 1080), 1)];   // the other PC to the right of screen 2
+        var near = new Point(4600, 700);
+        Assert.Equal((Dir.Right, 2), PlacementCanvas.NearestFreeEdge(Two, near));
+        var place = PlacementCanvas.NearestFreeEdge(Two, near, peer);
+        Assert.NotNull(place);
+        Assert.NotEqual((Dir.Right, 2), place!.Value);
+    }
+
+    [Fact]
+    public void A_new_phone_goes_on_the_far_side_from_the_other_PC()
+    {
+        MonitorRect[] right = [new(new Rectangle(4480, 0, 1920, 1080), 1)];
+        Assert.Equal((Dir.Left, 1), PlacementCanvas.FirstPhonePlace(Two, right));
+        MonitorRect[] left = [new(new Rectangle(-1920, 0, 1920, 1080), 1)];
+        Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, left));
+        Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, []));
+    }
 }
