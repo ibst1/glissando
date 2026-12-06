@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- flagInputMethodEditor (Android 13+) lets the service type into the focused field without being the keyboard. -->
+<!-- isAccessibilityTool (Android 12+): it is one, an assistive input for driving the phone from a PC's mouse and keyboard.
+     flagInputMethodEditor (Android 13+) lets the service type into the focused field without being the keyboard. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagInputMethodEditor|flagRetrieveInteractiveWindows"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
+    android:isAccessibilityTool="true"
     android:notificationTimeout="100"
     android:description="@string/a11y_description" />
