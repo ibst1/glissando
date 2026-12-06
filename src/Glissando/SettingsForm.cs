@@ -670,7 +670,7 @@ internal sealed class SettingsForm : Form
     private readonly PlacementCanvas _canvas = new() { Dock = DockStyle.Fill };
     private readonly NumericUpDown _peerX = new() { Minimum = -30000, Maximum = 30000, Width = 80 };
     private readonly NumericUpDown _peerY = new() { Minimum = -30000, Maximum = 30000, Width = 80 };
-    private readonly CheckBox _capture = new(), _clip = new(), _autostart = new(), _hideCursor = new(), _keysFollow = new(), _hideMirror = new(), _udpMirror = new(), _networkAtWork = new(), _powerSave = new(), _wormholes = new(), _autoUpdate = new();
+    private readonly CheckBox _capture = new(), _clip = new(), _autostart = new(), _hideCursor = new(), _keysFollow = new(), _hideMirror = new(), _udpMirror = new(), _networkAtWork = new(), _powerSave = new(), _wormholes = new(), _autoUpdate = new(), _offerAsScreen = new();
     private readonly Button _frameColor = new() { AutoSize = false, Size = new Size(36, 20), FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 2, 6, 0) };
     private readonly ComboBox _ble = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly Label _btInfo = new() { AutoSize = true, MaximumSize = new Size(460, 0) };
@@ -848,9 +848,9 @@ internal sealed class SettingsForm : Form
         void ShowPhoneState()
         {
             var hub = Phone.SatelliteHub.Current;
-            _phoneButton.Text = "Add phone or Pi";
+            _phoneButton.Text = "Add phone, Pi or PC";
             _tips.SetToolTip(_phoneButton, (hub != null ? hub.Describe() + ". " : "")
-                + "Use a phone running Glissando's Android app, or a Raspberry Pi or other Linux machine running glissando-pi, as one more screen "
+                + "Use a phone running Glissando's Android app, a Raspberry Pi or other Linux machine running glissando-pi, or another PC that offers itself as a screen (Options), as one more screen "
                 + "beside this PC's. Add one for each; the next one switched on that is no other PC's becomes it. Drag it to the edge where it lies; right-click it to remove it.");
             _canvas.Invalidate();
         }
@@ -889,7 +889,7 @@ internal sealed class SettingsForm : Form
         UpdateJoin();
         layout.Controls.Add(Note("Left button: drag all the blue screens (the other PC) or all the dark ones (this PC) together. "
             + "Right button: drag one screen - one of the other PC's on its own, or one of this PC's, which rearranges them in Windows as Display settings does. "
-            + "Add phone or Pi puts one more screen beside this PC's (purple): a phone with Glissando's Android app, or a Raspberry Pi running glissando-pi. "
+            + "Add phone, Pi or PC puts one more screen beside this PC's (purple): a phone with Glissando's Android app, a Raspberry Pi running glissando-pi, or a third PC that offers itself as a screen. "
             + "Drag it to the edge where it lies; several can share an edge. Right-click one to remove it."));
 
         var placeRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
@@ -1000,6 +1000,9 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(Header("Power"));
         _powerSave.Checked = working.PowerSaveWhenIdle;
         layout.Controls.Add(Option(_powerSave, "Save power after 5 minutes without input (the first move after a pause is then slower)"));
+        layout.Controls.Add(Header("More PCs"));
+        _offerAsScreen.Checked = working.OfferAsScreen;
+        layout.Controls.Add(Option(_offerAsScreen, "Other Glissando PCs may add this PC as a screen (Add phone, Pi or PC on their Screens tab) and drive its mouse and keyboard, as they drive a phone or a Pi"));
         _wormholes.Checked = working.Wormholes;
         layout.Controls.Add(Option(_wormholes, "Wormhole: an edge with no screen of the other PC next to it leads to the other PC's screen straight ahead, across the gap"));
         _autoUpdate.Checked = working.AutoUpdate;
@@ -1228,6 +1231,7 @@ internal sealed class SettingsForm : Form
         _s.NetworkAtWork = _networkAtWork.Checked;
         _s.MirrorFrame = _frameColor.BackColor;
         _s.PowerSaveWhenIdle = _powerSave.Checked;
+        _s.OfferAsScreen = _offerAsScreen.Checked;
         _s.Wormholes = _wormholes.Checked;
         _s.AutoUpdate = _autoUpdate.Checked;
         Settings.StartWithWindows = _autostart.Checked;

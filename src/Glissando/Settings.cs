@@ -201,6 +201,10 @@ public sealed class Settings
     /// <summary>After a few minutes without input, ping only every 10 s so the BLE link can idle (first move after that is slower).</summary>
     public bool PowerSaveWhenIdle { get; set; }
 
+    /// <summary>Offer this PC to other Glissando PCs as a screen they can add and drive, mouse and keyboard only, as
+    /// they drive a phone or a Pi (Phone/SatelliteServer.cs): how a third and further PCs join in.</summary>
+    public bool OfferAsScreen { get; set; }
+
     /// <summary>An edge with no screen of the other PC next to it still leads to the one straight ahead.</summary>
     public bool Wormholes { get; set; } = true;
 

@@ -311,6 +311,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
         _session.Start();
         StartPhone();
+        StartScreenServer();
         UpdateTray();
     }
 
@@ -812,6 +813,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.KeyboardFollowsCursor = working.KeyboardFollowsCursor; // forgotten here at first, like the two below
         _settings.HideMirroredWindow = working.HideMirroredWindow;   // these two were never copied: the boxes looked dead
         _settings.PowerSaveWhenIdle = working.PowerSaveWhenIdle;
+        bool offerChanged = _settings.OfferAsScreen != working.OfferAsScreen;
+        _settings.OfferAsScreen = working.OfferAsScreen;
         _settings.Wormholes = working.Wormholes;
         _settings.AutoUpdate = working.AutoUpdate;
         Layout.WormholesEnabled = working.Wormholes;
@@ -833,6 +836,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             return;
         }
         _session.ApplySettings();
+        if (offerChanged) StartScreenServer();
         if (phoneChanged)
         {
             Log.Info($"satellites changed on the Screens tab: {_settings.Satellites.Count} now");
@@ -860,6 +864,19 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     }
 
     // ---- screen satellites (phones, Raspberry Pis) ----
+
+    private Phone.SatelliteServer? _screenServer;
+
+    /// <summary>This PC offered to other PCs as a screen they drive (Settings.OfferAsScreen).</summary>
+    private void StartScreenServer()
+    {
+        _screenServer?.Dispose();
+        _screenServer = null;
+        if (!_settings.OfferAsScreen) return;
+        _screenServer = new Phone.SatelliteServer(_settings,
+            () => !_session.LocalLocked && !_capture.Remote && !_session.Controlled);
+        _screenServer.Start();
+    }
 
     private void StartPhone()
     {
@@ -909,6 +926,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             CloseAllMirrorReceivers();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             _phone?.Dispose();
+            _screenServer?.Dispose();
             _session.Dispose();
             _capture.Dispose();
             // One exit took 44 s with nothing logged (2026-09-15); say how long the teardown took.
