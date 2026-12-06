@@ -68,7 +68,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorItem;
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
-    private Phone.PhoneLink? _phone;
+    private Phone.SatelliteHub? _phone;
     private readonly Printing.PrintFolder _printFolder;
     private readonly System.Threading.Timer _outboxWatch;
     private int _filesSent;
@@ -818,10 +818,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.UdpMirror = working.UdpMirror;
         _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
-        bool phoneChanged = working.PhoneEnabled != _settings.PhoneEnabled;
-        _settings.PhoneEnabled = working.PhoneEnabled;   // added or removed on the Screens tab, and nowhere else
-        _settings.PhoneEdge = working.PhoneEdge;      // dragged on the Screens tab
-        _settings.PhoneMonitor = working.PhoneMonitor;
+        bool phoneChanged = MergeSatellites(working.Satellites);   // added, removed and dragged on the Screens tab only
         _settings.Placements = working.Placements;
         try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         Log.Info($"settings saved: ble={_settings.Ble} peer origin=({_settings.PeerX},{_settings.PeerY}) capture={_settings.CaptureEnabled}");
@@ -838,12 +835,31 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.ApplySettings();
         if (phoneChanged)
         {
-            Log.Info($"phone {(_settings.PhoneEnabled ? "added" : "removed")} on the Screens tab");
+            Log.Info($"satellites changed on the Screens tab: {_settings.Satellites.Count} now");
             StartPhone();
         }
     }
 
-    // ---- the phone (Glissando's Android app) ----
+    /// <summary>The dialog's satellites into the live settings: where each lies from the dialog, and the id and name
+    /// the hub filled in meanwhile from the live entry, which the dialog's copy predates. True when one was added or
+    /// removed (the hub starts over); a moved one takes effect at once.</summary>
+    private bool MergeSatellites(List<SatelliteScreen> edited)
+    {
+        var live = _settings.Satellites;
+        var merged = edited.Select(w =>
+        {
+            var l = live.FirstOrDefault(x => x.Key == w.Key);
+            if (l == null) return w.Clone();
+            l.Edge = w.Edge;
+            l.Monitor = w.Monitor;
+            return l;
+        }).ToList();
+        bool changed = merged.Count != live.Count || merged.Any(m => !live.Contains(m));
+        _settings.Satellites = merged;
+        return changed;
+    }
+
+    // ---- screen satellites (phones, Raspberry Pis) ----
 
     private void StartPhone()
     {
@@ -851,10 +867,10 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _phone = null;
         _capture.CanEnterPhone = null;
         _injector.CanRelayToPhone = null;
-        if (!_settings.PhoneEnabled) return;
-        var phone = _phone = new Phone.PhoneLink(_settings, _capture, _injector);
-        _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
-        _injector.CanRelayToPhone = () => phone.Authenticated && !_session.LocalLocked;
+        if (_settings.Satellites.Count == 0) return;
+        var phone = _phone = new Phone.SatelliteHub(_settings, _capture, _injector);
+        _capture.CanEnterPhone = () => phone.AnyLinked && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
+        _injector.CanRelayToPhone = () => phone.AnyLinked && !_session.LocalLocked;
         phone.Start();
     }
 

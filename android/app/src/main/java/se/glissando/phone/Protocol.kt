@@ -19,7 +19,7 @@ object FrameType {
     const val PONG = 12
     const val CONTROL_ALIVE = 15
     const val BYE = 25
-    const val PHONE_HELLO = 60    // version(1) nonce(16) [phone: width(u16) height(u16)] name(UTF-8)
+    const val PHONE_HELLO = 60    // version(1) nonce(16) [phone: width(u16) height(u16) (v2: id(8))] name(UTF-8)
     const val PHONE_ENTER = 61    // along(u16: 0..65535 along the edge) dir(1: the PC cursor's travel direction)
     const val PHONE_RETURN = 62   // along(u16) dir(1: the travel direction back toward the PC)
     const val PHONE_KEY = 63      // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) text(UTF-8)
@@ -76,8 +76,10 @@ object Passphrases {
  * (direction 1), the phone the peripheral (2), and the phone link is channel 2, so its nonces never meet the
  * PC-to-PC link's under the same key.
  */
-class Crypto(passphrase: String, private val channel: Byte = 2) {
-    private val key = SecretKeySpec(pbkdf2(passphrase.toByteArray(Charsets.UTF_8), "Glissando-v1".toByteArray(Charsets.US_ASCII), 200_000), "AES")
+class Crypto(rawKey: ByteArray, private val channel: Byte = 2) {
+    constructor(passphrase: String, channel: Byte = 2) : this(deriveKey(passphrase), channel)
+
+    private val key = SecretKeySpec(rawKey, "AES")
     private var sendCounter = System.currentTimeMillis() shl 12
     private var highest = -1L
     private var window = 0UL
@@ -125,6 +127,9 @@ class Crypto(passphrase: String, private val channel: Byte = 2) {
         private val random = SecureRandom()
         fun nonce16(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
 
+        fun deriveKey(passphrase: String): ByteArray =
+            pbkdf2(passphrase.toByteArray(Charsets.UTF_8), "Glissando-v1".toByteArray(Charsets.US_ASCII), 200_000)
+
         /** PBKDF2-HMAC-SHA256 over the passphrase's UTF-8 bytes, as .NET's Rfc2898DeriveBytes.Pbkdf2 does it. */
         fun pbkdf2(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
             val mac = Mac.getInstance("HmacSHA256")
@@ -139,5 +144,46 @@ class Crypto(passphrase: String, private val channel: Byte = 2) {
             }
             return t
         }
+    }
+}
+
+/**
+ * As LinkCrypto on the PC (Protocol.cs): once both hellos are known (version 2), the link moves to a key of its own,
+ * HMAC-SHA256(passphrase key, "Glissando-link-v2" || PC's nonce || phone's nonce), so several phones, Pis and PCs
+ * sharing one passphrase never reuse a GCM nonce under the same key. The handshake (hellos, acks, pings) stays
+ * under the passphrase's key; nothing else is taken under it once the link key is in use.
+ */
+class LinkCrypto(private val key: ByteArray) {
+    private val base = Crypto(key)
+    @Volatile var session: Crypto? = null
+        private set
+
+    fun startSession(pcNonce: ByteArray, myNonce: ByteArray) {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        mac.update("Glissando-link-v2".toByteArray(Charsets.US_ASCII))
+        mac.update(pcNonce)
+        mac.update(myNonce)
+        session = Crypto(mac.doFinal())
+    }
+
+    fun endSession() { session = null }
+
+    fun seal(plain: ByteArray): ByteArray {
+        val s = session
+        return if (s != null && plain.isNotEmpty() && !isHandshake(plain[0].toInt() and 0xFF)) s.seal(plain) else base.seal(plain)
+    }
+
+    fun open(packet: ByteArray): ByteArray? {
+        val s = session
+        if (s != null) s.open(packet)?.let { return it }
+        val plain = base.open(packet) ?: return null
+        if (s != null && (plain.isEmpty() || !isHandshake(plain[0].toInt() and 0xFF))) return null
+        return plain
+    }
+
+    companion object {
+        fun isHandshake(type: Int) = type == FrameType.PHONE_HELLO || type == FrameType.HELLO_ACK ||
+            type == FrameType.PING || type == FrameType.PONG
     }
 }

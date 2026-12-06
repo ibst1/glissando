@@ -39,7 +39,7 @@ class _Service(ServiceInterface):
 
 
 class _Rx(ServiceInterface):
-    def __init__(self, on_write: Callable[[bytes], None]):
+    def __init__(self, on_write: Callable[[bytes, str], None]):
         super().__init__("org.bluez.GattCharacteristic1")
         self._on_write = on_write
 
@@ -57,7 +57,8 @@ class _Rx(ServiceInterface):
 
     @method()
     def WriteValue(self, value: "ay", options: "a{sv}"):
-        self._on_write(bytes(value))
+        device = options.get("device")
+        self._on_write(bytes(value), device.value if device is not None else "")
 
 
 class _Tx(ServiceInterface):
@@ -135,11 +136,23 @@ class BlePeripheral:
         self.bus: MessageBus | None = None
         self.adapter_path = ""
         self.linked = False
+        # BlueZ lets several PCs connect at once. The first to write is the one this machine talks to until its
+        # link goes; the others' writes are ignored, and their PCs, never logged in, let go by themselves.
+        self.owner = ""
 
     def _subscribed(self, on: bool) -> None:
+        if not on:
+            self.owner = ""
         if on != self.linked:
             self.linked = on
             self._on_link(on)
+
+    def _written(self, packet: bytes, device: str) -> None:
+        if device and not self.owner:
+            self.owner = device
+        if device and device != self.owner:
+            return
+        self._on_packet(packet)
 
     def send(self, packet: bytes) -> None:
         if self.linked:
@@ -163,7 +176,7 @@ class BlePeripheral:
             await props.call_set("org.bluez.Adapter1", "Powered", Variant("b", True))
 
         bus.export(SVC_PATH, _Service())
-        bus.export(RX_PATH, _Rx(self._on_packet))
+        bus.export(RX_PATH, _Rx(self._written))
         bus.export(TX_PATH, self._tx)
         bus.export(ADV_PATH, _Advert())
         # BlueZ reads the tree through ObjectManager.GetManagedObjects on APP; dbus-next answers that itself
@@ -185,7 +198,7 @@ class BlePeripheral:
         if not msg.body or msg.body[0] != "org.bluez.Device1":
             return None
         connected = msg.body[1].get("Connected")
-        if connected is not None and connected.value is False and self.linked:
+        if connected is not None and connected.value is False and self.linked and msg.path == self.owner:
             log.info("device %s disconnected", msg.path)
             self._tx.notifying = False
             self._subscribed(False)

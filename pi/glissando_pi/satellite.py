@@ -9,7 +9,7 @@ from typing import Callable, Protocol as _P
 
 from . import keymap
 from . import protocol as p
-from .crypto import Crypto, nonce16
+from .crypto import LinkCrypto, nonce16
 
 log = logging.getLogger("glissando")
 
@@ -29,14 +29,17 @@ class Satellite:
     CONTROL_TIMEOUT = 2.5    # the PC sends ControlAlive twice a second while it drives this screen
     HELLO_EVERY = 2.0
 
-    def __init__(self, crypto: Crypto, injector: Injector, send: Callable[[bytes], None],
-                 screen: Callable[[], tuple[int, int]], name: str, layout: str = "se",
+    def __init__(self, crypto: LinkCrypto, injector: Injector, send: Callable[[bytes], None],
+                 screen: Callable[[], tuple[int, int]], name: str, device_id: bytes = b"\0" * 8, layout: str = "se",
                  speed: float = 1.0, clock: Callable[[], float] = time.monotonic,
                  status: Callable[[str], None] = lambda s: log.info(s)):
         self.crypto, self.inj, self._send, self.screen = crypto, injector, send, screen
         self.name, self.layout, self.speed, self.clock, self.status = name, layout, speed, clock, status
+        self.device_id = device_id
         self.linked = False
         self.authenticated = False
+        self.acked = False         # the PC answered our hello
+        self.heard = False         # the PC's own hello arrived
         self.pc_name = ""
         self.my_nonce = nonce16()
         self.last_hello = 0.0
@@ -57,7 +60,8 @@ class Satellite:
 
     def on_link(self, up: bool) -> None:
         self.linked = up
-        self.authenticated = False
+        self.authenticated = self.acked = self.heard = False
+        self.crypto.end_session()
         self.leave()
         if up:
             self.my_nonce = nonce16()
@@ -69,7 +73,7 @@ class Satellite:
     def send_hello(self) -> None:
         self.last_hello = self.clock()
         self.w, self.h = self.screen()
-        self.send(p.hello(self.my_nonce, self.w, self.h, self.name))
+        self.send(p.hello(self.my_nonce, self.w, self.h, self.device_id, self.name))
 
     def on_packet(self, packet: bytes) -> None:
         plain = self.crypto.open(packet)
@@ -80,14 +84,18 @@ class Satellite:
             return
         self.last_from_pc = self.clock()
         if f.type == p.PHONE_HELLO:
-            if len(f.payload) < 17 or f.payload[0] != 1:
+            if len(f.payload) < 17 or f.payload[0] < 1:
                 return
             self.pc_name = f.payload[17:].decode("utf-8", "replace")
             self.send(p.Frame(p.HELLO_ACK, f.payload[1:17]))
+            if f.payload[0] >= 2 and self.crypto.session is None:
+                self.crypto.start_session(f.payload[1:17], self.my_nonce)
+            self.heard = True
+            self.check_logged_in()
         elif f.type == p.HELLO_ACK:
-            if f.payload == self.my_nonce and not self.authenticated:
-                self.authenticated = True
-                self.status(f"paired with {self.pc_name}")
+            if f.payload == self.my_nonce:
+                self.acked = True
+                self.check_logged_in()
         elif f.type == p.PING:
             self.send(p.Frame(p.PONG, f.payload))
         elif f.type == p.BYE:
@@ -96,6 +104,12 @@ class Satellite:
             self.status(f"{self.pc_name} has shut down")
         elif self.authenticated:
             self.control(f)
+
+    def check_logged_in(self) -> None:
+        # Both ways: the PC answered our hello, and we have its own (and with it the link key).
+        if not self.authenticated and self.acked and self.heard:
+            self.authenticated = True
+            self.status(f"paired with {self.pc_name}")
 
     def tick(self) -> None:
         """Every half second."""

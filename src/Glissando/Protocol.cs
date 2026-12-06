@@ -51,7 +51,7 @@ public enum FrameType : byte
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
     // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
-    PhoneHello = 60,     // version(1)=1 nonce(16) [from the phone: width(u16) height(u16)] name(UTF-8); answered with HelloAck
+    PhoneHello = 60,     // version(1) nonce(16) [from the satellite: width(u16) height(u16) (v2: id(8))] name(UTF-8); answered with HelloAck. v2 = link keys (LinkCrypto)
     PhoneEnter = 61,     // along(u16, 0..65535 along the phone's edge) dir(1): this PC's cursor went over to the phone
     PhoneReturn = 62,    // along(u16) dir(1): the phone's pointer went back over its edge toward this PC
     PhoneKey = 63,        // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) + the typed text (UTF-8)
@@ -510,10 +510,14 @@ public sealed class Crypto : IDisposable
 
     public const int Overhead = 8 + 16;
 
-    public Crypto(string passphrase, bool isCentral, byte channel = 0)
+    public Crypto(string passphrase, bool isCentral, byte channel = 0) : this(DeriveKey(passphrase), isCentral, channel) { }
+
+    /// <summary>The passphrase's key: 200 000 rounds of PBKDF2, a noticeable fraction of a second.</summary>
+    public static byte[] DeriveKey(string passphrase) => Rfc2898DeriveBytes.Pbkdf2(passphrase, Salt, 200_000, HashAlgorithmName.SHA256, 32);
+
+    public Crypto(byte[] key, bool isCentral, byte channel = 0)
     {
         _channel = channel;
-        var key = Rfc2898DeriveBytes.Pbkdf2(passphrase, Salt, 200_000, HashAlgorithmName.SHA256, 32);
         _aes = new AesGcm(key, 16);
         _dirSend = isCentral ? (byte)1 : (byte)2;
         _dirRecv = isCentral ? (byte)2 : (byte)1;
@@ -572,6 +576,69 @@ public sealed class Crypto : IDisposable
     }
 
     public void Dispose() => _aes.Dispose();
+}
+
+/// <summary>
+/// The crypto of one screen-satellite link (a phone, a Raspberry Pi), where one PC talks to several satellites and
+/// several satellites to one PC under the same passphrase. Each side's counters start from its own clock, so two
+/// links sealing under the passphrase's key could reuse a nonce: GCM's one fatal mistake. Satellites that say
+/// version 2 in their hello therefore move to a key of their own for the link, HMAC-SHA256(passphrase key,
+/// "Glissando-link-v2" || central's nonce || peripheral's nonce), as soon as each side holds both nonces. The
+/// handshake (hellos, acks, pings) stays under the passphrase's key, a handful of frames; once the link key is in
+/// use nothing else is accepted under the passphrase's. Version 1 apps keep the passphrase's key throughout.
+/// </summary>
+public sealed class LinkCrypto
+{
+    private readonly byte[] _key;
+    private readonly bool _central;
+    private readonly byte _channel;
+    private readonly Crypto _base;
+    private readonly Crypto _baseSealer;
+    private volatile Crypto? _session;
+
+    /// <param name="baseSealer">One sealer shared by every link of this PC under the passphrase's key, so its
+    /// counter, and so its nonces, never repeat across them.</param>
+    public LinkCrypto(byte[] key, bool isCentral, byte channel, Crypto? baseSealer = null)
+    {
+        _key = key;
+        _central = isCentral;
+        _channel = channel;
+        _base = new Crypto(key, isCentral, channel);
+        _baseSealer = baseSealer ?? _base;
+    }
+
+    public bool HasSession => _session != null;
+
+    public static byte[] SessionKey(byte[] key, ReadOnlySpan<byte> centralNonce, ReadOnlySpan<byte> peripheralNonce)
+    {
+        var label = Encoding.ASCII.GetBytes("Glissando-link-v2");
+        var data = new byte[label.Length + centralNonce.Length + peripheralNonce.Length];
+        label.CopyTo(data, 0);
+        centralNonce.CopyTo(data.AsSpan(label.Length));
+        peripheralNonce.CopyTo(data.AsSpan(label.Length + centralNonce.Length));
+        return HMACSHA256.HashData(key, data);
+    }
+
+    public void StartSession(ReadOnlySpan<byte> centralNonce, ReadOnlySpan<byte> peripheralNonce)
+        => _session = new Crypto(SessionKey(_key, centralNonce, peripheralNonce), _central, _channel);
+
+    public void EndSession() => _session = null;
+
+    public static bool IsHandshake(FrameType t) => t is FrameType.PhoneHello or FrameType.HelloAck or FrameType.Ping or FrameType.Pong;
+
+    public byte[] Seal(Frame f)
+        => (_session is { } s && !IsHandshake(f.Type) ? s : _baseSealer).Seal(f.Encode());
+
+    /// <summary>Opens a packet under the link's key or the passphrase's; under the latter only handshake frames
+    /// pass once the link's key is in use.</summary>
+    public bool Open(ReadOnlySpan<byte> packet, out Frame frame)
+    {
+        frame = default!;
+        var s = _session;
+        if (s != null && s.Open(packet, out var plain)) return Frame.TryDecode(plain, out frame);
+        if (!_base.Open(packet, out plain) || !Frame.TryDecode(plain, out frame)) return false;
+        return s == null || IsHandshake(frame.Type);
+    }
 }
 
 /// <summary>

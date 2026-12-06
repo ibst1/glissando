@@ -1,89 +1,70 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
-using Glissando.Host;
 using Windows.Devices.Bluetooth;
-using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Storage.Streams;
 
 namespace Glissando.Phone;
 
 /// <summary>
-/// The phone (Glissando's Android app) as one more screen at an edge of this PC. The phone advertises its own GATT
-/// service, not the PCs' one, and this PC connects to it as central, alongside its link to the other PC. Frames
-/// are the usual ones, sealed with the same passphrase on channel 2 (see Crypto). Only moves, buttons, wheel, keys
-/// and the handshake travel; a key goes as the character this PC's keyboard layout makes of it, so å, ä, ö and
-/// AltGr's @ arrive as typed. The phone draws its own pointer and turns clicks into taps (android/ in the repo).
+/// The link to one screen satellite: a phone running Glissando's Android app, or a Linux machine running
+/// glissando-pi (pi/ in the repo). The satellite advertises its own GATT service, not the PCs' one, and this PC
+/// connects to it as central, alongside its link to the other PC and to any other satellites (SatelliteHub finds
+/// them and decides which screen each one is). Frames are the usual ones on channel 2; a version 2 satellite
+/// moves to a key of its own for the link (LinkCrypto). Only moves, buttons, wheel, keys and the handshake
+/// travel; a key goes with the character this PC's keyboard layout makes of it, so å, ä, ö and AltGr's @
+/// arrive as typed on a phone, and with its virtual key, which a Linux machine types on its own layout.
 /// </summary>
 public sealed class PhoneLink : IDisposable
 {
     public static readonly Guid Service = new("6c1d0a20-9a3e-4b8f-8d2e-7f5c1e2a3b40");
     public static readonly Guid Rx = new("6c1d0a21-9a3e-4b8f-8d2e-7f5c1e2a3b40");   // this PC writes
-    public static readonly Guid Tx = new("6c1d0a22-9a3e-4b8f-8d2e-7f5c1e2a3b40");   // the phone notifies
+    public static readonly Guid Tx = new("6c1d0a22-9a3e-4b8f-8d2e-7f5c1e2a3b40");   // the satellite notifies
 
-    private readonly Settings _s;
-    private readonly InputCapture _capture;
-    private readonly Client.InputInjector _injector;
-    private readonly CancellationTokenSource _cts = new();
-    private Crypto? _crypto;
-    private byte[] _nonce = new byte[16];
+    private const byte MyVersion = 2;
+
+    private readonly SatelliteHub _hub;
+    private readonly LinkCrypto _crypto;
+    private byte[] _nonce = [];
+    private bool _acked, _heard;
     private volatile bool _linked;
     private long _lastRx;
-    private Rectangle _enteredFrom;
     private BluetoothLEDevice? _device;
     private GattSession? _session;
     private GattDeviceService? _service;
     private GattCharacteristic? _rx, _tx;
-    private TaskCompletionSource? _dropped;
+    private readonly TaskCompletionSource _dropped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
 
-    /// <summary>The running link, for the settings dialog to draw (null when no phone is in use).</summary>
-    public static PhoneLink? Current { get; private set; }
-
-    public event Action? StateChanged;
+    public ulong Address { get; }
     public bool Authenticated { get; private set; }
-    public string PhoneName { get; private set; } = "";
-    public Size PhoneScreen { get; private set; }
-    public string Status { get; private set; } = "off";
+    /// <summary>The satellite's id (hex) from its hello: its own random id from version 2, "v1:" and its name before.</summary>
+    public string Id { get; private set; } = "";
+    public string Name { get; private set; } = "";
+    public Size Screen { get; private set; }
+    public int Version { get; private set; }
+    /// <summary>The settings entry this link drives, once the hub has matched it (null until then).</summary>
+    public SatelliteScreen? Entry { get; set; }
 
-    public PhoneLink(Settings s, InputCapture capture, Client.InputInjector injector)
+    public PhoneLink(SatelliteHub hub, ulong address, byte[] key, Crypto baseSealer)
     {
-        _s = s;
-        _capture = capture;
-        _injector = injector;
-        Crossing? Cross(Point p, int dx, int dy)
-        {
-            var c = FindCrossing(_capture.Layout.Mine, _s.PhoneMonitor, _s.PhoneEdge, p, dx, dy, out var from);
-            if (c != null) _enteredFrom = from;
-            return c;
-        }
-        _capture.PhoneCrossing = Cross;
-        _capture.PhoneOutput += OnOutput;
-        // The chain: the other PC drives this one, and this PC's cursor goes on over to the phone.
-        _injector.PhoneCrossing = Cross;
-        _injector.PhoneOutput += OnOutput;
-        Current = this;
+        _hub = hub;
+        Address = address;
+        _crypto = new LinkCrypto(key, isCentral: true, channel: 2, baseSealer);
     }
 
-    public void Start()
-    {
-        if (!_s.PhoneEnabled) { SetStatus("off"); return; }
-        if (string.IsNullOrEmpty(_s.Passphrase)) { SetStatus("no passphrase"); return; }
-        _ = Task.Run(async () =>
-        {
-            _crypto = new Crypto(_s.Passphrase, isCentral: true, channel: 2);
-            await RunAsync(_cts.Token);
-        });
-        _ = Task.Run(() => KeepAliveAsync(_cts.Token));
-    }
+    public string Label => Name != "" ? Name : $"{Address:X12}";
 
-    // ---- where the phone sits ----
+    // ---- where a satellite sits ----
 
     /// <summary>The cursor at <paramref name="p"/> (my coordinates) moving by (dx, dy) leaves monitor number
     /// <paramref name="monitor"/> (0 = any) through its <paramref name="edge"/> side where none of my own screens
-    /// continues: a crossing to the phone, Target.X = the position along that edge in 0..65535.</summary>
-    public static Crossing? FindCrossing(MonitorRect[] mine, int monitor, Dir edge, Point p, int dx, int dy, out Rectangle from)
+    /// continues: a crossing to the satellite, Target.X = the position along that edge in 0..65535. Several
+    /// satellites at the same edge share it: <paramref name="segment"/> of <paramref name="segments"/> equal
+    /// parts, top to bottom or left to right, and Target.X is the position along that part.</summary>
+    public static Crossing? FindCrossing(MonitorRect[] mine, int monitor, Dir edge, Point p, int dx, int dy, out Rectangle from,
+        int segment = 0, int segments = 1)
     {
         from = default;
         bool toward = edge switch { Dir.Left => dx < 0, Dir.Right => dx > 0, Dir.Up => dy < 0, _ => dy > 0 };
@@ -97,21 +78,29 @@ public sealed class PhoneLink : IDisposable
             if (!onEdge) return null;
             var beyond = Layout.Add(p, Layout.Unit(edge));
             if (mine.Any(o => o.Bounds.Contains(beyond))) return null;
-            int along = edge is Dir.Left or Dir.Right
-                ? (int)((long)(p.Y - r.Top) * 65535 / Math.Max(1, r.Height - 1))
-                : (int)((long)(p.X - r.Left) * 65535 / Math.Max(1, r.Width - 1));
+            long along = edge is Dir.Left or Dir.Right
+                ? (long)(p.Y - r.Top) * 65535 / Math.Max(1, r.Height - 1)
+                : (long)(p.X - r.Left) * 65535 / Math.Max(1, r.Width - 1);
+            segments = Math.Max(1, segments);
+            int part = (int)Math.Min(segments - 1, along * segments / 65536);
+            if (part != segment) return null;
+            long start = 65535L * part / segments, end = 65535L * (part + 1) / segments;
+            int local = (int)Math.Clamp((along - start) * 65535 / Math.Max(1, end - start), 0, 65535);
             from = r;
-            return new Crossing(edge, new Point(along, 0));
+            return new Crossing(edge, new Point(local, 0));
         }
         return null;
     }
 
-    /// <summary>Where the pointer coming back from the phone lands: on <paramref name="from"/>'s edge facing the
-    /// phone, at <paramref name="along"/> (0..65535), travelling away from the phone.</summary>
-    public static Crossing ReturnCrossing(Rectangle from, Dir edge, int along)
+    /// <summary>Where the pointer coming back from a satellite lands: on <paramref name="from"/>'s edge facing it, at
+    /// <paramref name="along"/> (0..65535) along its part of that edge, travelling away from it.</summary>
+    public static Crossing ReturnCrossing(Rectangle from, Dir edge, int along, int segment = 0, int segments = 1)
     {
-        int y = from.Top + (int)((long)along * Math.Max(0, from.Height - 1) / 65535);
-        int x = from.Left + (int)((long)along * Math.Max(0, from.Width - 1) / 65535);
+        segments = Math.Max(1, segments);
+        long start = 65535L * segment / segments, end = 65535L * (segment + 1) / segments;
+        long whole = start + (long)along * (end - start) / 65535;
+        int y = from.Top + (int)(whole * Math.Max(0, from.Height - 1) / 65535);
+        int x = from.Left + (int)(whole * Math.Max(0, from.Width - 1) / 65535);
         return edge switch
         {
             Dir.Left => new Crossing(Dir.Right, new Point(from.Left, y)),
@@ -123,11 +112,12 @@ public sealed class PhoneLink : IDisposable
 
     // ---- frames out ----
 
-    // Modifier keys as the phone-bound key stream holds them (the hook swallows them, so Windows does not know).
+    // Modifier keys as the satellite-bound key stream holds them (the hook swallows them, so Windows does not know).
     private readonly HashSet<ushort> _held = [];
-    private bool _capsLock = (Control.IsKeyLocked(Keys.CapsLock));
+    private bool _capsLock = Control.IsKeyLocked(Keys.CapsLock);
 
-    private void OnOutput(Frame f)
+    /// <summary>A frame from this PC's input (or the other PC's, relayed) while this satellite is driven.</summary>
+    public void Output(Frame f)
     {
         switch (f.Type)
         {
@@ -142,18 +132,19 @@ public sealed class PhoneLink : IDisposable
                 }
                 break;
             case FrameType.Key:
-                Send(TranslateKey(f.U16(0), f.U16(2), (f.Payload[4] & 1) != 0, (f.Payload[4] & 2) != 0));
+                Send(TranslateKey(f.U16(0), f.U16(2), (f.Payload[4] & 1) != 0));
                 break;
             case FrameType.MouseMove:
             case FrameType.MouseButton:
             case FrameType.MouseWheel:
             case FrameType.Leave:
+            case FrameType.ControlAlive:
                 Send(f);
                 break;
         }
     }
 
-    private Frame TranslateKey(ushort vk, ushort scan, bool up, bool extended)
+    private Frame TranslateKey(ushort vk, ushort scan, bool up)
     {
         bool shift, ctrl, alt, altGr, win;
         lock (_held)
@@ -202,64 +193,93 @@ public sealed class PhoneLink : IDisposable
 
     private void OnPacket(byte[] packet)
     {
-        var c = _crypto;
-        if (c == null || !c.Open(packet, out var plain) || !Frame.TryDecode(plain, out var f)) return;
+        if (!_crypto.Open(packet, out var f)) return;
         Interlocked.Exchange(ref _lastRx, Environment.TickCount64);
         switch (f.Type)
         {
             case FrameType.PhoneHello:
-                if (f.Payload.Length < 21 || f.Payload[0] != 1) return;
-                PhoneScreen = new Size(f.U16(17), f.U16(19));
-                PhoneName = Encoding.UTF8.GetString(f.Payload, 21, f.Payload.Length - 21);
-                Send(Frame.HelloAck(f.Payload.AsSpan(1, 16)));
+                OnHello(f);
                 break;
             case FrameType.HelloAck:
-                if (!Authenticated && f.Payload.AsSpan().SequenceEqual(_nonce))
+                if (!_acked && _nonce.Length == 16 && f.Payload.AsSpan().SequenceEqual(_nonce))
                 {
-                    Authenticated = true;
-                    Log.Info($"phone: linked to {PhoneName} ({PhoneScreen.Width}x{PhoneScreen.Height})");
-                    SetStatus("linked");
+                    _acked = true;
+                    CheckLoggedIn();
                 }
                 break;
             case FrameType.PhoneReturn:
-                if (f.Payload.Length >= 3 && _capture.RemotePhone)
-                {
-                    Log.Info("phone: pointer came back");
-                    _capture.OnPhoneReturn(ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0)));
-                }
-                else if (f.Payload.Length >= 3 && _injector.Relaying)
-                    _injector.EndRelay(ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0)));
+                if (Authenticated && f.Payload.Length >= 3) _hub.OnReturn(this, f.U16(0));
                 break;
             case FrameType.Ping:
                 Send(Frame.Pong(f.Payload));
                 break;
+            case FrameType.Bye:
+                _dropped.TrySetResult();
+                break;
         }
     }
 
-    private async Task KeepAliveAsync(CancellationToken ct)
+    private void OnHello(Frame f)
     {
-        while (!ct.IsCancellationRequested)
+        var pl = f.Payload;
+        if (pl.Length < 21 || pl[0] < 1) return;
+        int version = Math.Min(pl[0], MyVersion);
+        int nameAt = version >= 2 ? 29 : 21;
+        if (pl.Length < nameAt) return;
+        Screen = new Size(f.U16(17), f.U16(19));
+        Name = Encoding.UTF8.GetString(pl, nameAt, pl.Length - nameAt);
+        Id = version >= 2 ? Convert.ToHexString(pl, 21, 8) : "v1:" + Name;
+        Version = version;
+        Send(Frame.HelloAck(pl.AsSpan(1, 16)));
+        // This PC's hello goes once the satellite has spoken, in the version it speaks (a version 1 app ignores any
+        // other), and again whenever it says hello while ours is unanswered, in case ours was lost.
+        if (_nonce.Length == 0) _nonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
+        if (!_acked) SendHello(version);
+        if (version >= 2 && !_crypto.HasSession) _crypto.StartSession(_nonce, pl.AsSpan(1, 16));
+        _heard = true;
+        CheckLoggedIn();
+    }
+
+    private void CheckLoggedIn()
+    {
+        if (Authenticated || !_acked || !_heard) return;
+        Authenticated = true;
+        Log.Info($"satellite: linked to {Label} ({Screen.Width}x{Screen.Height}, v{Version}{(_crypto.HasSession ? ", link key" : "")})");
+        _hub.OnLoggedIn(this);
+    }
+
+    private void SendHello(int version)
+    {
+        var name = Encoding.UTF8.GetBytes(Environment.MachineName);
+        if (name.Length > 40) name = name[..40];
+        var p = new byte[17 + name.Length];
+        p[0] = (byte)version;
+        _nonce.CopyTo(p, 1);
+        name.CopyTo(p, 17);
+        Send(new Frame(FrameType.PhoneHello, p));
+    }
+
+    /// <summary>Twice a second, from the hub.</summary>
+    public void Tick(bool driven)
+    {
+        if (!_linked) return;
+        // A satellite lets go after 2.5 s without a word from us; tell it twice a second while it is driven.
+        if (driven) Send(new Frame(FrameType.ControlAlive, []));
+        // A satellite answers only pings, so ask while driving it too, or the silence check below drops the link.
+        long quiet = Environment.TickCount64 - Interlocked.Read(ref _lastRx);
+        if (quiet > 2000) Send(Frame.Ping(Environment.TickCount64));
+        if (quiet > 8000)
         {
-            try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return; }
-            if (!_linked) continue;
-            // The phone lets go after 2.5 s without a word from us; tell it twice a second while it is driven.
-            if (_capture.RemotePhone || _injector.Relaying) Send(new Frame(FrameType.ControlAlive, []));
-            // The phone answers only pings, so ask while driving it too, or the silence check below drops the link.
-            if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 2000) Send(Frame.Ping(Environment.TickCount64));
-            if (Environment.TickCount64 - Interlocked.Read(ref _lastRx) > 8000)
-            {
-                Log.Warn("phone: silent for 8 s; reconnecting");
-                _dropped?.TrySetResult();
-            }
+            Log.Warn($"satellite {Label}: silent for 8 s; reconnecting");
+            _dropped.TrySetResult();
         }
     }
 
     private void Send(Frame f)
     {
-        var c = _crypto;
-        if (c == null || !_linked) return;
-        if (f.Type != FrameType.HelloAck && f.Type != FrameType.PhoneHello && f.Type != FrameType.Pong && !Authenticated) return;
-        _ = SendAsync(c.Seal(f.Encode()));
+        if (!_linked) return;
+        if (!LinkCrypto.IsHandshake(f.Type) && !Authenticated) return;
+        _ = SendAsync(_crypto.Seal(f));
     }
 
     private async Task SendAsync(byte[] packet)
@@ -272,94 +292,52 @@ public sealed class PhoneLink : IDisposable
             var w = new DataWriter();
             w.WriteBytes(packet);
             var st = await rx.WriteValueAsync(w.DetachBuffer(), GattWriteOption.WriteWithoutResponse);
-            if (st != GattCommunicationStatus.Success) Log.Warn("phone: write " + st);
+            if (st != GattCommunicationStatus.Success) Log.Warn($"satellite {Label}: write {st}");
         }
-        catch (Exception ex) { Log.Warn("phone: write failed: " + ex.Message); _dropped?.TrySetResult(); }
+        catch (Exception ex) { Log.Warn($"satellite {Label}: write failed: {ex.Message}"); _dropped.TrySetResult(); }
         finally { _sendLock.Release(); }
-    }
-
-    private void SendHello()
-    {
-        _nonce = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
-        var name = Encoding.UTF8.GetBytes(Environment.MachineName);
-        if (name.Length > 40) name = name[..40];
-        var p = new byte[17 + name.Length];
-        p[0] = 1;
-        _nonce.CopyTo(p, 1);
-        name.CopyTo(p, 17);
-        Send(new Frame(FrameType.PhoneHello, p));
     }
 
     // ---- Bluetooth: this PC is the central ----
 
-    private async Task RunAsync(CancellationToken ct)
+    /// <summary>Connects, and returns when the link is gone (or <paramref name="ct"/> ends it).</summary>
+    public async Task RunAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                SetStatus("looking for the phone");
-                ulong address = await ScanAsync(ct);
-                if (address != 0) await ConnectAsync(address, ct);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex) { Log.Warn("phone: " + ex.Message); }
-            finally { TearDown(); }
-            try { await Task.Delay(2000, ct); } catch (OperationCanceledException) { break; }
-        }
-    }
-
-    private static async Task<ulong> ScanAsync(CancellationToken ct)
-    {
-        var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
-        watcher.AdvertisementFilter.Advertisement.ServiceUuids.Add(Service);
-        var found = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
-        watcher.Received += (s, e) => found.TrySetResult(e.BluetoothAddress);
-        watcher.Stopped += (s, e) => found.TrySetResult(0);
-        watcher.Start();
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-            using (linked.Token.Register(() => found.TrySetResult(0)))
-                return await found.Task;
+            _device = await BluetoothLEDevice.FromBluetoothAddressAsync(Address).AsTask(ct);
+            if (_device == null) return;
+            _device.ConnectionStatusChanged += (s, e) => { if (s.ConnectionStatus == BluetoothConnectionStatus.Disconnected) _dropped.TrySetResult(); };
+            _session = await GattSession.FromDeviceIdAsync(_device.BluetoothDeviceId).AsTask(ct);
+            var services = await _device.GetGattServicesForUuidAsync(Service, BluetoothCacheMode.Uncached).AsTask(ct);
+            if (services.Status != GattCommunicationStatus.Success || services.Services.Count == 0) { Log.Warn($"satellite {Address:X12}: service lookup {services.Status}"); return; }
+            _service = services.Services[0];
+            var chars = await _service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached).AsTask(ct);
+            foreach (var ch in chars.Characteristics)
+            {
+                if (ch.Uuid == Rx) _rx = ch;
+                else if (ch.Uuid == Tx) _tx = ch;
+            }
+            if (_rx == null || _tx == null) { Log.Warn($"satellite {Address:X12}: rx/tx missing"); return; }
+            _tx.ValueChanged += OnValueChanged;
+            // Linked before subscribing: the satellite sends its hello the moment the subscription lands, and the
+            // HelloAck for it must not be dropped as "not linked yet" - the phone then never logs in and ignores
+            // everything (2026-12-05: the cursor left the PC and nothing showed on the phone).
+            Interlocked.Exchange(ref _lastRx, Environment.TickCount64);
+            _linked = true;
+            var sub = await _tx.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(ct);
+            if (sub != GattCommunicationStatus.Success) { Log.Warn($"satellite {Address:X12}: subscribe {sub}"); return; }
+            _session.MaintainConnection = true;
+            Log.Info($"satellite: BLE linked ({Address:X12}), maxPdu {_session.MaxPduSize}");
+            using (ct.Register(() => _dropped.TrySetResult()))
+                await _dropped.Task;
         }
-        finally { try { watcher.Stop(); } catch { } }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Warn($"satellite {Address:X12}: {ex.Message}"); }
     }
 
-    private async Task ConnectAsync(ulong address, CancellationToken ct)
-    {
-        SetStatus("connecting");
-        _dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(ct);
-        if (_device == null) return;
-        _device.ConnectionStatusChanged += (s, e) => { if (s.ConnectionStatus == BluetoothConnectionStatus.Disconnected) _dropped?.TrySetResult(); };
-        _session = await GattSession.FromDeviceIdAsync(_device.BluetoothDeviceId).AsTask(ct);
-        var services = await _device.GetGattServicesForUuidAsync(Service, BluetoothCacheMode.Uncached).AsTask(ct);
-        if (services.Status != GattCommunicationStatus.Success || services.Services.Count == 0) { Log.Warn($"phone: service lookup {services.Status}"); return; }
-        _service = services.Services[0];
-        var chars = await _service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached).AsTask(ct);
-        foreach (var ch in chars.Characteristics)
-        {
-            if (ch.Uuid == Rx) _rx = ch;
-            else if (ch.Uuid == Tx) _tx = ch;
-        }
-        if (_rx == null || _tx == null) { Log.Warn("phone: rx/tx missing"); return; }
-        _tx.ValueChanged += OnValueChanged;
-        // Linked before subscribing: the phone sends its PhoneHello the moment the subscription lands, and the
-        // HelloAck for it must not be dropped as "not linked yet" - the phone then never logs in and ignores
-        // everything (2026-12-05: the cursor left the PC and nothing showed on the phone).
-        Interlocked.Exchange(ref _lastRx, Environment.TickCount64);
-        _linked = true;
-        var sub = await _tx.WriteClientCharacteristicConfigurationDescriptorAsync(GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask(ct);
-        if (sub != GattCommunicationStatus.Success) { Log.Warn($"phone: subscribe {sub}"); return; }
-        _session.MaintainConnection = true;
-        Log.Info($"phone: BLE linked ({address:X12}), maxPdu {_session.MaxPduSize}");
-        SetStatus("logging in");
-        SendHello();
-        using (ct.Register(() => _dropped?.TrySetResult()))
-            await _dropped.Task;
-    }
+    /// <summary>Drops the link; RunAsync returns.</summary>
+    public void Drop() => _dropped.TrySetResult();
 
     private void OnValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
     {
@@ -368,40 +346,16 @@ public sealed class PhoneLink : IDisposable
         OnPacket(data);
     }
 
-    private void TearDown()
+    public void Dispose()
     {
-        bool was = _linked || Authenticated;
         _linked = false;
         Authenticated = false;
-        _capture.ReleasePhone();
-        _injector.EndRelay(null);
+        _dropped.TrySetResult();
         if (_tx != null) _tx.ValueChanged -= OnValueChanged;
         _rx = null; _tx = null;
         try { _service?.Dispose(); } catch { }
         try { _session?.Dispose(); } catch { }
         try { _device?.Dispose(); } catch { }
         _service = null; _session = null; _device = null;
-        if (was) { Log.Info("phone: link down"); SetStatus("link lost"); }
-    }
-
-    private void SetStatus(string s)
-    {
-        Status = s;
-        StateChanged?.Invoke();
-    }
-
-    /// <summary>One line for the tray menu.</summary>
-    public string Describe() => !_s.PhoneEnabled ? "Phone: off" : Authenticated
-        ? $"Phone: {(_capture.RemotePhone || _injector.Relaying ? "driving" : "linked to")} {(PhoneName == "" ? "the phone" : PhoneName)}"
-        : $"Phone: {Status}";
-
-    public void Dispose()
-    {
-        _cts.Cancel();
-        TearDown();
-        _capture.PhoneOutput -= OnOutput;
-        _injector.PhoneOutput -= OnOutput;
-        _injector.PhoneCrossing = null;
-        if (Current == this) Current = null;
     }
 }

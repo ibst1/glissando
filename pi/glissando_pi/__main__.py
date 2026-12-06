@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import logging
 import signal
 import socket
 import sys
 
 from . import keymap, screen
-from .crypto import Crypto, normalize_passphrase
+from .crypto import LinkCrypto, normalize_passphrase
 from .satellite import Satellite
 
 log = logging.getLogger("glissando")
@@ -42,6 +43,18 @@ def read_config(path: str) -> dict[str, str]:
     return cfg
 
 
+def device_id() -> bytes:
+    """Eight bytes that stay the same for this machine, so a PC knows it again after a restart: from the
+    systemd machine id, which every Raspberry Pi OS install has, else from the host name."""
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            with open(path, encoding="ascii") as f:
+                return hashlib.sha256(b"glissando-pi " + f.read().strip().encode()).digest()[:8]
+        except OSError:
+            pass
+    return hashlib.sha256(b"glissando-pi " + socket.gethostname().encode()).digest()[:8]
+
+
 async def run(cfg: dict[str, str]) -> None:
     from .ble import BlePeripheral          # imported here so --help works without the packages
     from .injector import UinputInjector
@@ -56,13 +69,13 @@ async def run(cfg: dict[str, str]) -> None:
         return fixed or screen.detect() or (1920, 1080)
 
     log.info("deriving the key...")
-    crypto = await asyncio.to_thread(Crypto, passphrase)
+    crypto = await asyncio.to_thread(LinkCrypto, passphrase)
     w, h = size()
     injector = UinputInjector(w, h)
 
     ble: BlePeripheral | None = None
     sat = Satellite(crypto, injector, lambda pkt: ble.send(pkt) if ble else None,
-                    screen=size, name=cfg.get("name") or socket.gethostname(), layout=layout,
+                    screen=size, name=cfg.get("name") or socket.gethostname(), device_id=device_id(), layout=layout,
                     speed=float(cfg.get("speed", "1.0")))
     loop = asyncio.get_running_loop()
     # BlueZ calls in on the event loop already; keep every satellite call there.

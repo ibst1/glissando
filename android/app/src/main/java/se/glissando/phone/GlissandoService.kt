@@ -33,12 +33,14 @@ class GlissandoService : AccessibilityService() {
     private lateinit var main: Handler
     private lateinit var pointer: PointerOverlay
     private var ble: BlePeripheral? = null
-    private var crypto: Crypto? = null
+    private var crypto: LinkCrypto? = null
     private var generation = 0
 
     // handshake
     private var myNonce = Crypto.nonce16()
     private var authenticated = false
+    private var acked = false     // the PC answered our hello
+    private var heard = false     // the PC's own hello arrived (and with it, from version 2, the link key)
     private var pcName = ""
     private var lastFromPc = 0L
     private var lastHello = 0L
@@ -95,7 +97,7 @@ class GlissandoService : AccessibilityService() {
         val gen = ++generation
         Status.set("förbereder nyckeln…")
         Thread {
-            val c = Crypto(pass)   // 200 000 rounds of PBKDF2: a second or so
+            val c = LinkCrypto(Crypto.deriveKey(pass))   // 200 000 rounds of PBKDF2: a second or so
             main.post {
                 if (gen != generation) return@post
                 crypto = c
@@ -114,6 +116,9 @@ class GlissandoService : AccessibilityService() {
 
     private fun onLink(up: Boolean) {
         authenticated = false
+        acked = false
+        heard = false
+        crypto?.endSession()
         leave()
         if (up) {
             myNonce = Crypto.nonce16()
@@ -131,7 +136,7 @@ class GlissandoService : AccessibilityService() {
         lastHello = SystemClock.uptimeMillis()
         val size = pointer.screenSize()
         val name = (Build.MANUFACTURER + " " + Build.MODEL).trim().toByteArray(Charsets.UTF_8).let { if (it.size > 40) it.copyOf(40) else it }
-        send(FrameType.PHONE_HELLO, byteArrayOf(1) + myNonce + Frame.u16Bytes(size.x) + Frame.u16Bytes(size.y) + name)
+        send(FrameType.PHONE_HELLO, byteArrayOf(2) + myNonce + Frame.u16Bytes(size.x) + Frame.u16Bytes(size.y) + Prefs.deviceId(this) + name)
     }
 
     private fun onPacket(packet: ByteArray) {
@@ -140,18 +145,27 @@ class GlissandoService : AccessibilityService() {
         lastFromPc = SystemClock.uptimeMillis()
         when (f.type) {
             FrameType.PHONE_HELLO -> {
-                if (f.payload.size < 17 || f.payload[0].toInt() != 1) return
+                if (f.payload.size < 17 || f.payload[0].toInt() < 1) return
                 pcName = String(f.payload, 17, f.payload.size - 17, Charsets.UTF_8)
                 send(FrameType.HELLO_ACK, f.payload.copyOfRange(1, 17))
+                if (f.payload[0].toInt() >= 2 && crypto?.session == null) crypto?.startSession(f.payload.copyOfRange(1, 17), myNonce)
+                heard = true
+                checkLoggedIn()
             }
-            FrameType.HELLO_ACK -> if (f.payload.contentEquals(myNonce) && !authenticated) {
-                authenticated = true
-                Status.set("ihopkopplad med $pcName")
+            FrameType.HELLO_ACK -> if (f.payload.contentEquals(myNonce)) {
+                acked = true
+                checkLoggedIn()
             }
             FrameType.PING -> send(FrameType.PONG, f.payload)
             FrameType.BYE -> { leave(); authenticated = false; Status.set("$pcName har stängt av") }
             else -> if (authenticated) control(f)
         }
+    }
+
+    private fun checkLoggedIn() {
+        if (authenticated || !acked || !heard) return
+        authenticated = true
+        Status.set("ihopkopplad med $pcName")
     }
 
     private val watchdog = object : Runnable {

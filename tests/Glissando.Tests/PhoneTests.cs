@@ -79,4 +79,54 @@ public class PhoneTests
         Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, left));
         Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, []));
     }
+
+    [Fact]
+    public void Two_satellites_at_one_edge_split_it_and_come_back_where_they_went()
+    {
+        var r = Two[1].Bounds;   // screen 2, 1440 high: the top half leads to the first, the bottom half to the second
+        var upper = new Point(4479, 360);
+        Assert.NotNull(PhoneLink.FindCrossing(Two, 2, Dir.Right, upper, 5, 0, out _, 0, 2));
+        Assert.Null(PhoneLink.FindCrossing(Two, 2, Dir.Right, upper, 5, 0, out _, 1, 2));
+        var lower = PhoneLink.FindCrossing(Two, 2, Dir.Right, new Point(4479, 1080), 5, 0, out var from, 1, 2);
+        Assert.NotNull(lower);
+        Assert.InRange(lower!.Value.Target.X, 32700, 32900);   // halfway down the bottom half
+        var back = PhoneLink.ReturnCrossing(from, Dir.Right, lower.Value.Target.X, 1, 2);
+        Assert.Equal(Dir.Left, back.Dir);
+        Assert.InRange(back.Target.Y, 1078, 1082);
+        Assert.Equal(PhoneLink.ReturnCrossing(r, Dir.Right, 0, 1, 2).Target.Y, PhoneLink.ReturnCrossing(r, Dir.Right, 65535, 0, 2).Target.Y);
+    }
+
+    [Fact]
+    public void Satellites_at_the_same_edge_get_parts_in_order()
+    {
+        var a = new SatelliteScreen { Edge = Dir.Right, Monitor = 2 };
+        var b = new SatelliteScreen { Edge = Dir.Left, Monitor = 1 };
+        var c = new SatelliteScreen { Edge = Dir.Right, Monitor = 2 };
+        var all = new List<SatelliteScreen> { a, b, c };
+        Assert.Equal((0, 2), PlacementCanvas.SegmentOf(all, a));
+        Assert.Equal((0, 1), PlacementCanvas.SegmentOf(all, b));
+        Assert.Equal((1, 2), PlacementCanvas.SegmentOf(all, c));
+        var top = PlacementCanvas.PhoneBox(Two[1].Bounds, Dir.Right, 0, 2);
+        var bottom = PlacementCanvas.PhoneBox(Two[1].Bounds, Dir.Right, 1, 2);
+        Assert.True(top.Bottom <= bottom.Top);
+    }
+
+    [Fact]
+    public void Old_settings_with_one_phone_become_one_satellite()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"glissando-test-{Guid.NewGuid():N}.json");
+        File.WriteAllText(path, "{ \"PhoneEnabled\": true, \"PhoneEdge\": \"left\", \"PhoneMonitor\": 2 }");
+        try
+        {
+            var s = Settings.Load(path);
+            var only = Assert.Single(s.Satellites);
+            Assert.Equal(Dir.Left, only.Edge);
+            Assert.Equal(2, only.Monitor);
+            Assert.False(s.PhoneEnabled);
+            var copy = s.Clone();
+            copy.Satellites[0].Edge = Dir.Up;
+            Assert.Equal(Dir.Left, s.Satellites[0].Edge);   // the dialog's copy is its own
+        }
+        finally { File.Delete(path); }
+    }
 }

@@ -18,9 +18,10 @@ On the Pi, in a copy of this folder:
 It installs the Python packages, asks for the passphrase (the same one as on the PCs), and starts the
 `glissando-pi` service, which comes back by itself after a reboot. Log: `journalctl -u glissando-pi -f`.
 
-On the PC, turn the phone screen on (Add phone on the Screens tab, or the tray's Phone menu in older builds) and drag it to where the Pi stands. The PC
-looks for the phone's Bluetooth service, which the Pi offers, so it links to the Pi the same way.
-For now a PC drives one such screen at a time: a phone or the Pi.
+On the PC, open Settings, Screens tab, and press *Add phone or Pi*: a purple box appears beside this PC's
+screens. The next phone or Pi of yours that the PC finds and that is no other PC's becomes that box; drag it to
+the edge where the Pi stands. Add one box for each phone and Pi; several can share an edge. Right-click a box to
+remove it.
 
 ## Settings
 

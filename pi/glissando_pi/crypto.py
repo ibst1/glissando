@@ -8,6 +8,7 @@ The PC is the BLE central (direction 1); this device is the peripheral (directio
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import struct
 import threading
@@ -96,3 +97,43 @@ class Crypto:
 
 def nonce16() -> bytes:
     return os.urandom(16)
+
+
+HANDSHAKE = {2, 3, 12, 60}   # HelloAck, Ping, Pong, PhoneHello: always under the passphrase's key
+
+
+def session_key(key: bytes, central_nonce: bytes, peripheral_nonce: bytes) -> bytes:
+    return hmac.new(key, b"Glissando-link-v2" + central_nonce + peripheral_nonce, hashlib.sha256).digest()
+
+
+class LinkCrypto:
+    """As LinkCrypto in Protocol.cs: once both hellos are known (version 2), the link moves to a key of its own,
+    so several satellites and PCs sharing one passphrase never reuse a GCM nonce under the same key. The
+    handshake stays under the passphrase's key; nothing else is taken under it once the link key is in use."""
+
+    def __init__(self, passphrase: str | None = None, *, key: bytes | None = None, is_central: bool = False):
+        self.key = key if key is not None else derive_key(passphrase or "")
+        self.is_central = is_central
+        self.base = Crypto(key=self.key, is_central=is_central)
+        self.session: Crypto | None = None
+
+    def start_session(self, central_nonce: bytes, peripheral_nonce: bytes) -> None:
+        self.session = Crypto(key=session_key(self.key, central_nonce, peripheral_nonce), is_central=self.is_central)
+
+    def end_session(self) -> None:
+        self.session = None
+
+    def seal(self, plain: bytes) -> bytes:
+        use = self.session if self.session is not None and plain and plain[0] not in HANDSHAKE else self.base
+        return use.seal(plain)
+
+    def open(self, packet: bytes) -> bytes | None:
+        s = self.session
+        if s is not None:
+            plain = s.open(packet)
+            if plain is not None:
+                return plain
+        plain = self.base.open(packet)
+        if plain is None or (s is not None and (not plain or plain[0] not in HANDSHAKE)):
+            return None
+        return plain

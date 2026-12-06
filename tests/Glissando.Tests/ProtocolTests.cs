@@ -273,4 +273,34 @@ public class BatchTests
         p[2 + ok.Length] = 50;   // claims 50 bytes, has 1
         Assert.Single(Frame.Unbatch(new Frame(FrameType.Batch, p)));
     }
+
+    [Fact]
+    public void LinkCrypto_moves_to_a_key_of_its_own_and_then_takes_only_the_handshake_under_the_passphrase()
+    {
+        var key = Crypto.DeriveKey("correct horse");
+        var pc = new LinkCrypto(key, isCentral: true, channel: 2);
+        var sat = new LinkCrypto(key, isCentral: false, channel: 2);
+        var other = new LinkCrypto(key, isCentral: false, channel: 2);
+        var move = Frame.MouseButton(1, true);
+        Assert.True(sat.Open(pc.Seal(move), out var f) && f.Type == FrameType.MouseButton);   // before: the passphrase's key
+        byte[] cn = new byte[16], pn = new byte[16];
+        cn[0] = 1; pn[0] = 2;
+        pc.StartSession(cn, pn);
+        sat.StartSession(cn, pn);
+        var sealedMove = pc.Seal(move);
+        Assert.True(sat.Open(sealedMove, out f) && f.Type == FrameType.MouseButton);
+        Assert.False(other.Open(pc.Seal(move), out _));                 // another satellite cannot read this link
+        var basePc = new LinkCrypto(key, isCentral: true, channel: 2);
+        Assert.False(sat.Open(basePc.Seal(move), out _));               // nor is input under the passphrase's key taken now
+        Assert.True(sat.Open(basePc.Seal(Frame.Ping(5)), out f) && f.Type == FrameType.Ping);   // the handshake is
+    }
+
+    [Fact]
+    public void Link_key_matches_the_satellites_derivation()
+    {
+        // The same bytes as pi/tests (Python) and the Android app derive: HMAC-SHA256(key, label || central || peripheral).
+        var key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+        var k = LinkCrypto.SessionKey(key, Enumerable.Repeat((byte)0xAA, 16).ToArray(), Enumerable.Repeat((byte)0xBB, 16).ToArray());
+        Assert.Equal("F9D93748B6DF3BB5772A430F0B87275905D78CE8E536A9CF0C50A8659F4F71A5", Convert.ToHexString(k));
+    }
 }

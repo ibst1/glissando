@@ -5,7 +5,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from glissando_pi import keymap, protocol as p  # noqa: E402
-from glissando_pi.crypto import Crypto, normalize_passphrase  # noqa: E402
+from glissando_pi.crypto import Crypto, LinkCrypto, normalize_passphrase, session_key  # noqa: E402
 from glissando_pi.satellite import Satellite  # noqa: E402
 
 KEY = bytes(range(32))
@@ -25,33 +25,40 @@ class Rig:
     """A satellite and a stand-in for the PC (the BLE central) holding the same key."""
 
     def __init__(self, size=(1000, 500)):
-        self.pc = Crypto(key=KEY, is_central=True, channel=2)
+        self.pc = LinkCrypto(key=KEY, is_central=True)
         self.sent = []
         self.inj = FakeInjector()
         self.t = 100.0
-        self.sat = Satellite(Crypto(key=KEY), self.inj, self.sent.append, lambda: size, "pi",
+        self.sat = Satellite(LinkCrypto(key=KEY), self.inj, self.sent.append, lambda: size, "pi", device_id=b"ID345678",
                              clock=lambda: self.t, status=lambda s: None)
 
     def to_sat(self, type_, payload=b""):
         self.sat.on_packet(self.pc.seal(p.Frame(type_, payload).encode()))
+
+    def to_sat_base(self, type_, payload=b""):
+        self.sat.on_packet(self.pc.base.seal(p.Frame(type_, payload).encode()))
 
     def from_sat(self):
         out = [p.Frame.decode(self.pc.open(x)) for x in self.sent]
         self.sent.clear()
         return out
 
-    def login(self):
+    def login(self, version=2):
         self.sat.on_link(True)
         hello = self.from_sat()[0]
-        assert hello.type == p.PHONE_HELLO and hello.payload[0] == 1
+        assert hello.type == p.PHONE_HELLO and hello.payload[0] == 2
         assert struct.unpack_from("<HH", hello.payload, 17) == (1000, 500)
-        assert hello.payload[21:] == b"pi"
+        assert hello.payload[21:29] == b"ID345678" and hello.payload[29:] == b"pi"
         self.to_sat(p.HELLO_ACK, hello.payload[1:17])
+        assert not self.sat.authenticated          # not before the PC's own hello
         pc_nonce = os.urandom(16)
-        self.to_sat(p.PHONE_HELLO, bytes([1]) + pc_nonce + b"PC")
+        self.to_sat(p.PHONE_HELLO, bytes([version]) + pc_nonce + b"PC")
+        if version >= 2:
+            self.pc.start_session(pc_nonce, hello.payload[1:17])
         ack = self.from_sat()[0]
         assert ack.type == p.HELLO_ACK and ack.payload == pc_nonce
         assert self.sat.authenticated
+        assert (self.sat.crypto.session is not None) == (version >= 2)
 
 
 def test_crypto_roundtrip_and_replay():
@@ -168,3 +175,27 @@ def test_screen_detect(tmp_path):
         (d / "modes").write_text(mode + "\n")
     assert screen.detect(str(tmp_path)) == (3200, 1080)
     assert screen.detect(str(tmp_path / "none")) is None
+
+
+def test_link_key_vector_matches_windows():
+    k = session_key(bytes(range(32)), b"\xaa" * 16, b"\xbb" * 16)
+    assert k.hex().upper() == "F9D93748B6DF3BB5772A430F0B87275905D78CE8E536A9CF0C50A8659F4F71A5"
+
+
+def test_after_login_input_only_under_the_link_key():
+    r = Rig()
+    r.login()
+    r.to_sat_base(p.PHONE_ENTER, p.u16(0) + bytes([p.LEFT]))
+    assert not r.sat.active                      # the passphrase's key no longer carries input
+    r.to_sat(p.PHONE_ENTER, p.u16(0) + bytes([p.LEFT]))
+    assert r.sat.active
+    r.to_sat(p.MOUSE_MOVE, struct.pack("<hh", 50, 0))   # back out to the right
+    ret = r.from_sat()[-1]
+    assert ret.type == p.PHONE_RETURN
+
+
+def test_a_version_1_pc_still_works():
+    r = Rig()
+    r.login(version=1)
+    r.to_sat(p.PHONE_ENTER, p.u16(0) + bytes([p.LEFT]))
+    assert r.sat.active

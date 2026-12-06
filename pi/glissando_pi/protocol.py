@@ -50,6 +50,10 @@ def u16(v: int) -> bytes:
     return struct.pack("<H", max(0, min(65535, int(v))))
 
 
-def hello(nonce: bytes, width: int, height: int, name: str) -> Frame:
+VERSION = 2
+
+
+def hello(nonce: bytes, width: int, height: int, device_id: bytes, name: str) -> Frame:
+    """Version 2: version(1) nonce(16) width(u16) height(u16) id(8) name(UTF-8)."""
     n = name.encode("utf-8")[:40]
-    return Frame(PHONE_HELLO, bytes([1]) + nonce + u16(width) + u16(height) + n)
+    return Frame(PHONE_HELLO, bytes([VERSION]) + nonce + u16(width) + u16(height) + device_id[:8].ljust(8, b"\0") + n)

@@ -40,14 +40,16 @@ internal sealed class PlacementCanvas : Control
     /// guess), drawn faded so they do not pass for a live PC.</summary>
     public bool PeerLinked { get; set; }
 
-    /// <summary>A phone (Glissando's Android app) at an edge of this PC's screens: drawn as a small upright box there,
-    /// and dragged to another edge or screen. Null = no phone in use.</summary>
-    public (Dir Edge, int Monitor)? Phone { get; set; }
-    public string PhoneName { get; set; } = "Phone";
-    public bool PhoneLinked { get; set; }
+    /// <summary>Screen satellites (phones, Raspberry Pis) at edges of this PC's screens: drawn as small upright boxes
+    /// there, dragged to another edge or screen, removed with a right click. The list is the dialog's working copy,
+    /// changed in place.</summary>
+    public List<SatelliteScreen> Satellites { get; set; } = [];
 
-    /// <summary>The phone was dropped at another edge: the edge and the screen's number (Windows' display number).</summary>
-    public event Action<Dir, int>? PhoneMoved;
+    /// <summary>Whether a satellite is linked now, and its name as it gives it.</summary>
+    public Func<SatelliteScreen, (bool Linked, string Name)>? SatelliteState { get; set; }
+
+    /// <summary>A satellite was added, moved or removed on the canvas.</summary>
+    public event Action? SatellitesChanged;
 
     /// <summary>Thumbnail mode: no legend, no hint, no dragging - just the two desktops and the crossings.</summary>
     public bool Compact { get; set; }
@@ -60,7 +62,8 @@ internal sealed class PlacementCanvas : Control
     }
 
     private enum DragKind { None, PeerAll, PeerOne, MineOne, MineAll, Phone }
-    private Point _phoneDragCenter;   // world pixels, while the phone is dragged
+    private Point _phoneDragCenter;   // world pixels, while a satellite is dragged
+    private SatelliteScreen? _phoneDragged;
     private DragKind _drag;
     private int _dragIndex;
     private Point _grab; // grab point relative to what is dragged, in world pixels
@@ -104,7 +107,7 @@ internal sealed class PlacementCanvas : Control
         var layout = Current;
         var union = Rectangle.Union(layout.MyWorldBounds, layout.PeerBounds);
         if (union.IsEmpty) union = new Rectangle(0, 0, 1920, 1080);
-        if (PhoneWorld(layout.MineInWorld()) is { } phoneBox) union = Rectangle.Union(union, phoneBox);
+        foreach (var (_, phoneBox) in PhoneBoxes(layout.MineInWorld())) union = Rectangle.Union(union, phoneBox);
         float legend = Compact ? 4 : 20, hint = Compact ? 4 : 18;
         // A little air only: 18% on every side left the screens three quarters of the width. Dragging needs no room
         // beyond them, since the view is frozen and the mouse captured while it lasts.
@@ -117,18 +120,24 @@ internal sealed class PlacementCanvas : Control
         return (scale, origin);
     }
 
-    /// <summary>The phone drawn as a box flush against <paramref name="edge"/> of screen <paramref name="r"/>: upright,
-    /// half the screen's height, centred along that edge.</summary>
-    private static Rectangle PhoneBox(Rectangle r, Dir edge)
+    /// <summary>A satellite drawn as a box flush against <paramref name="edge"/> of screen <paramref name="r"/>:
+    /// upright, half the screen's height, centred along its part of that edge (part <paramref name="segment"/> of
+    /// <paramref name="segments"/> when several share it, and smaller to fit).</summary>
+    internal static Rectangle PhoneBox(Rectangle r, Dir edge, int segment = 0, int segments = 1)
     {
+        segments = Math.Max(1, segments);
         int h = Math.Max(200, r.Height / 2), w = h * 46 / 100;
         if (edge is Dir.Up or Dir.Down) { w = Math.Max(120, r.Width / 5); h = w * 2; }
+        if (edge is Dir.Left or Dir.Right && segments > 1) { h = Math.Min(h, r.Height * 8 / (10 * segments)); w = h * 46 / 100; }
+        if (edge is Dir.Up or Dir.Down && segments > 1) { w = Math.Min(w, r.Width * 8 / (10 * segments)); h = w * 2; }
+        int cy = r.Y + (int)((long)r.Height * (2 * segment + 1) / (2 * segments));
+        int cx = r.X + (int)((long)r.Width * (2 * segment + 1) / (2 * segments));
         return edge switch
         {
-            Dir.Right => new Rectangle(r.Right + h / 20, r.Y + (r.Height - h) / 2, w, h),
-            Dir.Left => new Rectangle(r.X - w - h / 20, r.Y + (r.Height - h) / 2, w, h),
-            Dir.Up => new Rectangle(r.X + (r.Width - w) / 2, r.Y - h - w / 10, w, h),
-            _ => new Rectangle(r.X + (r.Width - w) / 2, r.Bottom + w / 10, w, h),
+            Dir.Right => new Rectangle(r.Right + h / 20, cy - h / 2, w, h),
+            Dir.Left => new Rectangle(r.X - w - h / 20, cy - h / 2, w, h),
+            Dir.Up => new Rectangle(cx - w / 2, r.Y - h - w / 10, w, h),
+            _ => new Rectangle(cx - w / 2, r.Bottom + w / 10, w, h),
         };
     }
 
@@ -200,31 +209,46 @@ internal sealed class PlacementCanvas : Control
         return NearestFreeEdge(mine, target, peer);
     }
 
-    /// <summary>Puts a phone on the canvas (Add phone on the Screens tab).</summary>
+    /// <summary>Puts one more satellite on the canvas (Add phone or Pi on the Screens tab): at the far side from the
+    /// other PC, beside any already there.</summary>
     public void AddPhone()
     {
         var layout = Current;
         var place = FirstPhonePlace(layout.MineInWorld(), layout.PeerInMine()) ?? (Dir.Right, 0);
-        Phone = place;
-        PhoneMoved?.Invoke(place.Edge, place.Number);
+        Satellites.Add(new SatelliteScreen { Edge = place.Edge, Monitor = place.Number });
+        SatellitesChanged?.Invoke();
         Invalidate();
     }
 
-    public void RemovePhone()
+    public void RemovePhone(SatelliteScreen e)
     {
-        Phone = null;
+        Satellites.Remove(e);
+        SatellitesChanged?.Invoke();
         Invalidate();
     }
 
-    /// <summary>The phone's box in world pixels as it is drawn now (dragged, or where it is placed); null = none.</summary>
-    private Rectangle? PhoneWorld(MonitorRect[] mineDrawn)
+    /// <summary>Each satellite's part of the edge it shares with others at the same edge of the same screen.</summary>
+    internal static (int Segment, int Segments) SegmentOf(IReadOnlyList<SatelliteScreen> all, SatelliteScreen e)
     {
-        if (Phone is not { } ph) return null;
-        int i = PhoneScreen(mineDrawn, ph.Edge, ph.Monitor);
-        if (i < 0) return null;
-        var box = PhoneBox(mineDrawn[i].Bounds, ph.Edge);
-        if (_drag == DragKind.Phone) box.Location = new Point(_phoneDragCenter.X - box.Width / 2, _phoneDragCenter.Y - box.Height / 2);
-        return box;
+        var same = all.Where(o => o.Edge == e.Edge && o.Monitor == e.Monitor).ToList();
+        return (Math.Max(0, same.IndexOf(e)), Math.Max(1, same.Count));
+    }
+
+    /// <summary>The satellites' boxes in world pixels as drawn now (one dragged where the mouse is).</summary>
+    private List<(SatelliteScreen Entry, Rectangle Box)> PhoneBoxes(MonitorRect[] mineDrawn)
+    {
+        var boxes = new List<(SatelliteScreen, Rectangle)>();
+        foreach (var e in Satellites)
+        {
+            int i = PhoneScreen(mineDrawn, e.Edge, e.Monitor);
+            if (i < 0) continue;
+            var (seg, segs) = SegmentOf(Satellites, e);
+            var box = PhoneBox(mineDrawn[i].Bounds, e.Edge, seg, segs);
+            if (_drag == DragKind.Phone && e == _phoneDragged)
+                box.Location = new Point(_phoneDragCenter.X - box.Width / 2, _phoneDragCenter.Y - box.Height / 2);
+            boxes.Add((e, box));
+        }
+        return boxes;
     }
 
     private static RectangleF ToCanvas(Rectangle world, float scale, PointF origin)
@@ -282,8 +306,10 @@ internal sealed class PlacementCanvas : Control
                 else g.DrawLine(reachable, a, f, b, f);
             }
 
-        if (PhoneWorld(mineDrawn) is { } pw)
+        foreach (var (entry, pw) in PhoneBoxes(mineDrawn))
         {
+            var (phoneLinked, liveName) = SatelliteState?.Invoke(entry) ?? (false, "");
+            string phoneName = liveName != "" ? liveName : entry.Name != "" ? entry.Name : entry.Id == "" ? "Phone or Pi\n(not found yet)" : "Satellite";
             var box = ToCanvas(pw, scale, origin);
             float radius = Math.Max(3, box.Width / 6);
             using var path = new GraphicsPath();
@@ -292,21 +318,24 @@ internal sealed class PlacementCanvas : Control
             path.AddArc(box.Right - radius * 2, box.Bottom - radius * 2, radius * 2, radius * 2, 0, 90);
             path.AddArc(box.X, box.Bottom - radius * 2, radius * 2, radius * 2, 90, 90);
             path.CloseFigure();
-            using var phoneFill = new SolidBrush(PhoneLinked ? Color.FromArgb(124, 77, 255) : Color.FromArgb(190, 175, 230));
+            using var phoneFill = new SolidBrush(phoneLinked ? Color.FromArgb(124, 77, 255) : Color.FromArgb(190, 175, 230));
             g.FillPath(phoneFill, path);
-            if (!PhoneLinked) g.DrawPath(outline, path);
+            if (!phoneLinked) g.DrawPath(outline, path);
             if (box.Width > 24 && box.Height > 30)
-                g.DrawString(PhoneLinked ? PhoneName : PhoneName + "\nnot connected", small, white, box, fmt);
-            // The edge the pointer crosses to it, in green like the others.
-            if (_drag != DragKind.Phone && Phone is { } ph && PhoneScreen(mineDrawn, ph.Edge, ph.Monitor) is int si && si >= 0)
+                g.DrawString(phoneLinked || entry.Id == "" ? phoneName : phoneName + "\nnot connected", small, white, box, fmt);
+            // The edge (or its part) the pointer crosses to it, in green like the others.
+            if (!(_drag == DragKind.Phone && entry == _phoneDragged) && PhoneScreen(mineDrawn, entry.Edge, entry.Monitor) is int si && si >= 0)
             {
                 var r = ToCanvas(mineDrawn[si].Bounds, scale, origin);
-                switch (ph.Edge)
+                var (seg, segs) = SegmentOf(Satellites, entry);
+                float y0 = r.Y + r.Height * seg / segs, y1 = r.Y + r.Height * (seg + 1) / segs;
+                float x0 = r.X + r.Width * seg / segs, x1 = r.X + r.Width * (seg + 1) / segs;
+                switch (entry.Edge)
                 {
-                    case Dir.Right: g.DrawLine(reachable, r.Right, r.Y, r.Right, r.Bottom); break;
-                    case Dir.Left: g.DrawLine(reachable, r.X, r.Y, r.X, r.Bottom); break;
-                    case Dir.Up: g.DrawLine(reachable, r.X, r.Y, r.Right, r.Y); break;
-                    default: g.DrawLine(reachable, r.X, r.Bottom, r.Right, r.Bottom); break;
+                    case Dir.Right: g.DrawLine(reachable, r.Right, y0, r.Right, y1); break;
+                    case Dir.Left: g.DrawLine(reachable, r.X, y0, r.X, y1); break;
+                    case Dir.Up: g.DrawLine(reachable, x0, r.Y, x1, r.Y); break;
+                    default: g.DrawLine(reachable, x0, r.Bottom, x1, r.Bottom); break;
                 }
             }
         }
@@ -393,9 +422,22 @@ internal sealed class PlacementCanvas : Control
         int mineHit = Array.FindIndex(mineWorld, m => m.Bounds.Contains(w));
         _dragView = (scale, origin);
         Capture = true;
-        if (PhoneWorld(mineWorld) is { } phoneBox && phoneBox.Contains(w))
+        if (PhoneBoxes(mineWorld).FirstOrDefault(b => b.Box.Contains(w)) is { Entry: not null } hit)
         {
+            if (one)
+            {
+                // Right click on a satellite: the menu to remove it.
+                _dragView = null;
+                Capture = false;
+                var (_, liveName) = SatelliteState?.Invoke(hit.Entry) ?? (false, "");
+                string name = liveName != "" ? liveName : hit.Entry.Name != "" ? hit.Entry.Name : "this phone or Pi";
+                var menu = new ContextMenuStrip();
+                menu.Items.Add($"Remove {name}", null, (_, _) => RemovePhone(hit.Entry));
+                menu.Show(this, e.Location);
+                return;
+            }
             _drag = DragKind.Phone;
+            _phoneDragged = hit.Entry;
             _phoneDragCenter = w;
             Invalidate();
             return;
@@ -463,11 +505,29 @@ internal sealed class PlacementCanvas : Control
         base.OnMouseUp(e);
         if (_drag == DragKind.Phone)
         {
-            if (NearestFreeEdge(Current.MineInWorld(), _phoneDragCenter, Current.PeerInMine()) is { } place)
+            if (_phoneDragged is { } moved && NearestFreeEdge(Current.MineInWorld(), _phoneDragCenter, Current.PeerInMine()) is { } place)
             {
-                Phone = place;
-                PhoneMoved?.Invoke(place.Edge, place.Number);
+                // Dropped at an edge others already share: it goes among them by where it was dropped along it.
+                Satellites.Remove(moved);
+                moved.Edge = place.Edge;
+                moved.Monitor = place.Number;
+                int at = Satellites.Count;
+                var mine = Current.MineInWorld();
+                for (int k = 0; k < Satellites.Count; k++)
+                {
+                    var o = Satellites[k];
+                    if (o.Edge != moved.Edge || o.Monitor != moved.Monitor) continue;
+                    int si = PhoneScreen(mine, o.Edge, o.Monitor);
+                    if (si < 0) continue;
+                    var (seg, segs) = SegmentOf(Satellites, o);
+                    var ob = PhoneBox(mine[si].Bounds, o.Edge, seg, segs);
+                    bool before = o.Edge is Dir.Left or Dir.Right ? _phoneDragCenter.Y < ob.Y + ob.Height / 2 : _phoneDragCenter.X < ob.X + ob.Width / 2;
+                    if (before) { at = k; break; }
+                }
+                Satellites.Insert(at, moved);
+                SatellitesChanged?.Invoke();
             }
+            _phoneDragged = null;
             EndDrag();
             return;
         }
@@ -778,27 +838,26 @@ internal sealed class SettingsForm : Form
         _canvas.MineArranged += ArrangeMine;
         // The phone: added here once and kept (scanned for, at every start) until removed here; where it lies is
         // set by dragging it. There is no switch for it anywhere else.
-        if (working.PhoneEnabled) _canvas.Phone = (working.PhoneEdge, working.PhoneMonitor);
-        _canvas.PhoneMoved += (edge, number) => { working.PhoneEdge = edge; working.PhoneMonitor = number; };
+        _canvas.Satellites = working.Satellites;
+        _canvas.SatelliteState = e =>
+        {
+            // The working copy's entry stands for the live one with the same key, which the hub fills in.
+            var link = Phone.SatelliteHub.Current?.LinkOf(e);
+            return (link != null, link?.Name ?? Phone.SatelliteHub.Current?.NameOf(e) ?? "");
+        };
         void ShowPhoneState()
         {
-            var link = Phone.PhoneLink.Current;
-            _canvas.PhoneLinked = link?.Authenticated ?? false;
-            if (link is { PhoneName: not "" }) _canvas.PhoneName = link.PhoneName;
-            _phoneButton.Text = working.PhoneEnabled ? "Remove phone" : "Add phone";
-            _tips.SetToolTip(_phoneButton, working.PhoneEnabled
-                ? (link != null ? link.Describe() + ". " : "") + "Removing it stops Glissando looking for the phone (after Save)."
-                : "Use a phone running Glissando's Android app as one more screen, beside this PC's. Drag it to the edge where it lies.");
+            var hub = Phone.SatelliteHub.Current;
+            _phoneButton.Text = "Add phone or Pi";
+            _tips.SetToolTip(_phoneButton, (hub != null ? hub.Describe() + ". " : "")
+                + "Use a phone running Glissando's Android app, or a Raspberry Pi or other Linux machine running glissando-pi, as one more screen "
+                + "beside this PC's. Add one for each; the next one switched on that is no other PC's becomes it. Drag it to the edge where it lies; right-click it to remove it.");
             _canvas.Invalidate();
         }
         ShowPhoneState();
-        _phoneButton.Click += (_, _) =>
-        {
-            working.PhoneEnabled = !working.PhoneEnabled;
-            if (working.PhoneEnabled) _canvas.AddPhone(); else _canvas.RemovePhone();
-            ShowPhoneState();
-        };
-        if (Phone.PhoneLink.Current is { } watched)
+        _canvas.SatellitesChanged += ShowPhoneState;
+        _phoneButton.Click += (_, _) => _canvas.AddPhone();
+        if (Phone.SatelliteHub.Current is { } watched)
         {
             Action changed = () => { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(ShowPhoneState)); };
             watched.StateChanged += changed;
@@ -830,7 +889,8 @@ internal sealed class SettingsForm : Form
         UpdateJoin();
         layout.Controls.Add(Note("Left button: drag all the blue screens (the other PC) or all the dark ones (this PC) together. "
             + "Right button: drag one screen - one of the other PC's on its own, or one of this PC's, which rearranges them in Windows as Display settings does. "
-            + "Add phone puts a phone with Glissando's Android app beside this PC's screens (purple); drag it to the edge where it lies. It stays added until you remove it."));
+            + "Add phone or Pi puts one more screen beside this PC's (purple): a phone with Glissando's Android app, or a Raspberry Pi running glissando-pi. "
+            + "Drag it to the edge where it lies; several can share an edge. Right-click one to remove it."));
 
         var placeRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
         placeRow.Controls.Add(new Label { Text = "Other PC's top-left corner, in this PC's pixels:  X", AutoSize = true, Padding = new Padding(0, 6, 4, 0) });
