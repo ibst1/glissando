@@ -299,6 +299,34 @@ public sealed class InputCapture : IDisposable
 
     // ---- hooks ----------------------------------------------------------------
 
+    /// <summary>Win (alone) held on the other PC's keyboard, typing here: this PC's own mouse may Win+drag.</summary>
+    public Func<bool>? ForwardedWinOnlyHeld;
+    /// <summary>A Win+drag here used the forwarded Win.</summary>
+    public event Action? ForwardedWinUsed;
+    private readonly Client.WinDrag _localWinDrag = new();
+
+    /// <summary>Win on the other PC's keyboard + this PC's own mouse dragging: move the window under the pointer.
+    /// PowerToys' Grab and Move ignores the injected Win, so this did nothing (2026-12-08 13:53: Win on LU, drag
+    /// with RS's mouse, window on RS). True: the event is ours (swallowed).</summary>
+    private bool LocalWinDrag(int msg, Native.POINT pt)
+    {
+        switch (msg)
+        {
+            case Native.WM_LBUTTONDOWN:
+                if (!(ForwardedWinOnlyHeld?.Invoke() ?? false) || !_localWinDrag.TryBegin()) return false;
+                ForwardedWinUsed?.Invoke();
+                return true;
+            case Native.WM_MOUSEMOVE:
+                if (_localWinDrag.Active) _localWinDrag.FollowTo(pt.X, pt.Y);
+                return false;
+            case Native.WM_LBUTTONUP:
+                if (!_localWinDrag.Active) return false;
+                _localWinDrag.End();
+                return true;
+        }
+        return false;
+    }
+
     private IntPtr MouseHook(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode < 0) return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
@@ -315,6 +343,7 @@ public sealed class InputCapture : IDisposable
 
         // Crossing is detected from raw input (OnRawInput), which keeps firing when Windows has
         // clamped the cursor against the edge and the hook has stopped reporting new positions.
+        if (!Remote && (info.flags & Native.LLMHF_INJECTED) == 0 && LocalWinDrag(msg, info.pt)) return 1;
         if (!Remote)
         {
             // While this PC is being controlled by the other one, its own physical mouse (the injected

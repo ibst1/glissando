@@ -54,6 +54,16 @@ internal sealed class WinDrag
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
+    /// <summary>The local mouse moved to <paramref name="x"/>,<paramref name="y"/> (from the low-level hook, before
+    /// the cursor itself has moved): the window follows.</summary>
+    public void FollowTo(int x, int y)
+    {
+        if (!Active) return;
+        if (!IsWindow(_hwnd)) { _hwnd = IntPtr.Zero; return; }
+        SetWindowPos(_hwnd, IntPtr.Zero, _start.Left + x - _grab.X, _start.Top + y - _grab.Y, 0, 0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     public void End() => _hwnd = IntPtr.Zero;
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
