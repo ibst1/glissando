@@ -380,6 +380,10 @@ internal sealed class UdpPixelLink : IDisposable
                 _peer = from;
                 SetDirect(fromDirect);
             }
+            // The same peer as before a silence drop (which clears Direct but keeps the peer): it is the cable
+            // again. Without this the path came up as "not a cable" and the next tick dropped it as a work
+            // network, once a second for ever.
+            else if (_peer.Equals(from)) SetDirect(fromDirect);
             if (!Up) { SetUp(true); announce = false; Log.Info($"udp: path up via {from}{(fromDirect ? " (cable)" : "")}"); }
         }
         if (announce) Log.Info($"udp: peer now answers from {from}{(fromDirect ? " (cable)" : "")}");
@@ -404,6 +408,7 @@ internal sealed class UdpPixelLink : IDisposable
         IPEndPoint[] targets;
         lock (_gate)
         {
+            if (Up && !Direct && _peer != null && IsDirect(_peer.Address)) SetDirect(true);
             if (Up && !Direct && !_networkAllowed)
             {
                 SetUp(false);
