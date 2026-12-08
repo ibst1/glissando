@@ -103,7 +103,7 @@ internal sealed class PhoneScreen : IDisposable
         _ = Task.Delay(30_000, _cts.Token).ContinueWith(t =>
         {
             if (!t.IsCanceled && !_answered && !_closed)
-                _form.SetStatus("No answer from the phone. Is the Glissando app on it up to date (0.1.14 or later), and is it a phone?");
+                _form.SetStatus("No answer from the phone. Is the Glissando app on it up to date (0.1.20 or later), and is it a phone?");
         }, TaskScheduler.Default);
         Log.Info($"phone screen: asked, window {box.Width}x{box.Height}{(_group != null ? ", Wi-Fi Direct " + _group.Ssid : "")}");
     }
