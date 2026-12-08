@@ -340,7 +340,8 @@ public sealed class InputInjector
         var u = Layout.Unit(d);
         long sum = 0;
         foreach (var m in _recentMoves) sum += (long)m.dx * u.X + (long)m.dy * u.Y;
-        return sum >= PushPx;
+        // Typing on this PC's keyboard meanwhile: the other PC's mouse was more likely bumped than pushed.
+        return sum >= (Host.InputCapture.TypedRecently ? Host.InputCapture.TypingPushPx : PushPx);
     }
 
     private void Move(int dx, int dy)
@@ -507,6 +508,7 @@ public sealed class InputInjector
     {
         ext = Native.TrackedExt(vk, ext);
         var key = (vk, scan, ext);
+        if (!up) Host.InputCapture.NoteTyped();   // the other PC's keyboard typing here counts as typing too
         if (up) { _keysDown.Remove(key); _keyDownAt.Remove(key); }
         else { _keysDown.Add(key); _keyDownAt[key] = System.Diagnostics.Stopwatch.GetTimestamp(); }
         if (Host.InputCapture.KeyLog) Log.Info($"apply key vk=0x{vk:X2} {(up ? "up  " : "down")} ext={ext} scan=0x{scan:X2}");

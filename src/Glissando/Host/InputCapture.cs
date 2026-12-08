@@ -409,6 +409,7 @@ public sealed class InputCapture : IDisposable
         bool ext = Native.TrackedExt(info.vkCode, (info.flags & Native.LLKHF_EXTENDED) != 0);   // Shift: see TrackedExt
         // The left Ctrl as the KEYBOARD holds it, in every mode: only a physical press counts for our hotkeys.
         if (info.vkCode == Native.VK_LCONTROL && (info.flags & Native.LLKHF_INJECTED) == 0) _physLCtrl = !up;
+        if ((info.flags & Native.LLKHF_INJECTED) == 0 && !up) Interlocked.Exchange(ref _lastTypedTicks, Stopwatch.GetTimestamp());
         if ((info.flags & Native.LLKHF_INJECTED) == 0)
             lock (_physDown) { if (up) _physDown.Remove(info.vkCode); else _physDown[info.vkCode] = Stopwatch.GetTimestamp(); }
         // PowerToys' Find My Mouse (Ctrl twice) reads the keyboard through Raw Input, which no hook can hold back,
@@ -661,6 +662,27 @@ public sealed class InputCapture : IDisposable
         Emit(Frame.MouseMove(dx, dy));
     }
 
+    // While typing on this PC's keyboard, crossing to the other PC takes a real push: a palm brushing the
+    // touchpad (or a bump of a mouse lying by the edge) took the pointer and the keyboard over mid-sentence
+    // (2026-12-08 12:26:04, LU's touchpad). Also used by InputInjector for the way back.
+    public const int TypingPushPx = 150, TypingPushWindowMs = 400, TypingQuietMs = 1500;
+    private static long _lastTypedTicks;
+    private readonly Queue<(long t, int dx, int dy)> _recentRaw = new();
+
+    public static void NoteTyped() => Interlocked.Exchange(ref _lastTypedTicks, Stopwatch.GetTimestamp());
+
+    /// <summary>A key (this PC's own keyboard, or the other PC's typing here) went down within the last <see cref="TypingQuietMs"/>.</summary>
+    public static bool TypedRecently =>
+        Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastTypedTicks) < Stopwatch.Frequency * TypingQuietMs / 1000;
+
+    private bool Pushed(Dir d)
+    {
+        var u = Layout.Unit(d);
+        long sum = 0;
+        foreach (var m in _recentRaw) sum += (long)m.dx * u.X + (long)m.dy * u.Y;
+        return sum >= TypingPushPx;
+    }
+
     /// <summary>
     /// A raw mouse delta arrived while local. If the cursor now sits on an edge that leads to the other
     /// PC and the motion points into it, cross. Reading the position here (not in the LL hook) means the
@@ -669,9 +691,17 @@ public sealed class InputCapture : IDisposable
     private void TryCross(int dx, int dy)
     {
         if (Remote || Stopwatch.GetTimestamp() < _ignoreEdgeUntil) return;
+        long now = Stopwatch.GetTimestamp();
+        _recentRaw.Enqueue((now, dx, dy));
+        while (_recentRaw.Count > 0 && now - _recentRaw.Peek().t > Stopwatch.Frequency * TypingPushWindowMs / 1000) _recentRaw.Dequeue();
         if (!Native.GetCursorPos(out var cur)) return;
         var at = ToLocal(cur);
-        if ((CanEnter?.Invoke() ?? false) && Layout.FindCrossing(at, dx, dy) is Crossing c) { EnterRemote(c); return; }
+        if ((CanEnter?.Invoke() ?? false) && Layout.FindCrossing(at, dx, dy) is Crossing c)
+        {
+            if (TypedRecently && !Pushed(c.Dir)) return;   // a palm on the touchpad while typing, not a push over
+            EnterRemote(c);
+            return;
+        }
         // The other PC's edge wins where both would fit; elsewhere an outer edge may lead to the phone.
         if ((CanEnterPhone?.Invoke() ?? false) && PhoneCrossing?.Invoke(at, dx, dy) is Crossing pc) { EnterRemote(pc, phone: true); return; }
         // The other PC's phone at this edge: the other PC drives it for us.
