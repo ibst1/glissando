@@ -1361,7 +1361,12 @@ public sealed class Session : IDisposable
                 if (_capture.RemotePeer)
                 {
                     Log.Warn($"{PeerName} says it is not being controlled; releasing");
+                    // Its own mouse or keyboard took it back: that PC is the one in use now, so this keyboard
+                    // follows it there. Without this the keys stayed here -- this mouse had been used last, to
+                    // drive it -- and typing on it was lost until the pointer went round again (2026-12-08 10:45).
+                    _lastPeerMouseTicks = Stopwatch.GetTimestamp();
                     _capture.ReleasePeer();
+                    UpdateKeyForwarding();
                 }
                 break;
 
