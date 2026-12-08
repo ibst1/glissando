@@ -239,6 +239,27 @@ place it like any other; resizing it resizes the source window, which gets
 its own size back when the mirror stops. Match it by title, not by window
 class: the WinForms class name changes between builds.
 
+### DalSegno
+
+[DalSegno](https://github.com/ibst1/dalsegno), the window manager, works with
+Glissando when both run on a PC. DalSegno owns the window menu and the window
+rules; Glissando owns the link between the PCs.
+
+- DalSegno's window menu (CapsLock + right-click) has **Show on the other PC**
+  for a window here and **Close this mirror** on a mirror from the other PC.
+- A mirror carries its DalSegno identity. When a window is mirrored,
+  Glissando asks the DalSegno on the source PC which rule or program the window
+  falls under (`DALSEGNO_CMD` 12, answered with a global atom) and sends it
+  along; on the other PC the mirror's window gets it as the property
+  `DalSegno.Identity`, and DalSegno there keeps a position for the mirror
+  under it, with no title rule needed.
+- DalSegno's rules are shared between the PCs. DalSegno hands Glissando its
+  rules with `WM_COPYDATA` (dwData `0x44530001`) when they change, and when
+  Glissando asks (`DALSEGNO_CMD` 13, sent each time the PCs link); Glissando
+  sends them over unread, and the other PC's Glissando hands them to its
+  DalSegno (`WM_COPYDATA`, dwData `0x44530002`), which decides what to take.
+  Glissando never reads or writes DalSegno's files.
+
 ## Security
 
 Every frame is AES-256-GCM encrypted with a key derived from the passphrase

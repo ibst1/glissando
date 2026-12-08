@@ -22,6 +22,7 @@ internal sealed class HiddenWindow : Form
         Size = new Size(1, 1);
         Opacity = 0;
         _ = Handle; // create the window without showing it
+        DalSegnoLink.AllowMessages(Handle, (uint)WM_GLISSANDO_CMD);
     }
 
     protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
@@ -32,11 +33,21 @@ internal sealed class HiddenWindow : Form
     public static readonly int WM_GLISSANDO_CMD = (int)RegisterWindowMessage("GLISSANDO_CMD");
     public Func<int, IntPtr, int>? Command;
 
+    /// <summary>DalSegno handed over its rules for the other PC (WM_COPYDATA, see DalSegnoLink); true = taken.</summary>
+    public Func<string, bool>? DalSegnoRules;
+
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern uint RegisterWindowMessage(string name);
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x004A /* WM_COPYDATA */ && DalSegnoLink.RulesFromCopyData(m.LParam) is { } rules)
+        {
+            bool ok = false;
+            try { ok = DalSegnoRules?.Invoke(rules) ?? false; } catch (Exception ex) { Log.Warn("DalSegno rules: " + ex.Message); }
+            m.Result = ok ? 1 : 0;
+            return;
+        }
         if (WM_GLISSANDO_CMD != 0 && m.Msg == WM_GLISSANDO_CMD && Command is { } cmd)
         {
             int r = 0;
@@ -230,6 +241,17 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.IdentifyRequested += () => _window.BeginInvoke(() => IdentifyOverlay.ShowAll(otherPc: true));
         _session.MirrorHotkey += () => _window.BeginInvoke(ToggleActiveMirror);
         _window.Command = OnCommand;
+        // DalSegno's rules travel between the PCs (DalSegnoLink): asked for when the link comes up, sent on as
+        // DalSegno hands them over, and the other PC's handed to DalSegno here -- again whenever this DalSegno
+        // speaks up (a restart), so one that was not running when they came still gets them.
+        _window.DalSegnoRules = text =>
+        {
+            bool sent = _session.SendDalSegnoRules(text);
+            if (Volatile.Read(ref _peerDalSegnoRules) is { } peer) _ = Task.Run(() => DeliverPeerRules(peer));
+            return sent;
+        };
+        _session.PeerDalSegnoRules += text => { Volatile.Write(ref _peerDalSegnoRules, text); _ = Task.Run(() => DeliverPeerRules(text)); };
+        _session.AuthenticatedNow += DalSegnoLink.RequestRules;
         // A viewer dragged over the edge to the PC it mirrors: the mirror ends, the original shows there again.
         _session.OwnWindowDraggedOut += (h, endsHere) => _window.BeginInvoke(() =>
         {
@@ -447,6 +469,19 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             ? $"Mirroring \"{title}\" {direction}. It is invisible here until the mirror stops, or until you click or type on this PC."
             : $"Mirroring \"{title}\" {direction}.", ToolTipIcon.Info);
         UpdateTray();
+    }
+
+    /// <summary>The other PC's DalSegno rules as they last came (null: none yet since Glissando started).</summary>
+    private string? _peerDalSegnoRules;
+
+    private static void DeliverPeerRules(string text)
+    {
+        try
+        {
+            bool ok = DalSegnoLink.DeliverPeerRules(text);
+            Log.Info(ok ? "DalSegno rules from the other PC handed to DalSegno" : "DalSegno rules from the other PC kept: DalSegno not running here or did not take them");
+        }
+        catch (Exception ex) { Log.Warn("handing DalSegno the other PC's rules: " + ex.Message); }
     }
 
     /// <summary>GLISSANDO_CMD from another program on this PC (on the UI thread). wParam:

@@ -20,6 +20,7 @@ internal sealed class MirrorReceiver
     private int _srcW, _srcH;
     private readonly byte _id;
     private string _title = "";
+    private string _identity = ""; // the source window's DalSegno identity (MirrorIdentity), "" until it comes
     private bool _ended;
 
     /// <summary>Where the mirror window's interactions go (the session sends them to the source PC).</summary>
@@ -74,6 +75,15 @@ internal sealed class MirrorReceiver
             case FrameType.MirrorChunk:
                 HandleChunk(f);
                 break;
+            case FrameType.MirrorIdentity:
+            {
+                string identity = Frame.MirrorIdentityOf(f);
+                lock (_gate) { if (identity == _identity) break; _identity = identity; }
+                Log.Info($"mirror rx #{_id}: DalSegno identity \"{identity}\"");
+                // on the window if it is open; one opened later gets it in Ensure
+                Ui?.Invoke(() => { if (_window is { IsDisposed: false, IsHandleCreated: true } w) DalSegnoLink.SetIdentity(w.Handle, identity); });
+                break;
+            }
             case FrameType.MirrorCarry:
                 if (f.Payload.Length >= 2) { bool on = f.Payload[1] != 0; Ui?.Invoke(() => SetCarry(on)); }
                 break;
@@ -192,8 +202,12 @@ internal sealed class MirrorReceiver
             _window = new MirrorWindow(_id, () => FrameColor?.Invoke() ?? Color.FromArgb(76, 175, 80));
             _window.Input = f => Send?.Invoke(f);
             _window.CarryEnded += () => { _carry = false; Send?.Invoke(Frame.MirrorDropped(_id, home: false)); };
+            string identity;
+            lock (_gate) identity = _identity;
+            if (identity.Length > 0) DalSegnoLink.SetIdentity(_window.Handle, identity); // before it is first shown
             _window.FormClosed += (_, _) =>
             {
+                if (_window is { IsHandleCreated: true } closing) DalSegnoLink.ClearIdentity(closing.Handle);
                 // Closed by the user (the X): the mirror is over for this PC. The window asked the source to
                 // stop; until its End arrives, tiles still in flight must not open the window again.
                 if (_window is { ClosedByUser: true }) _ended = true;

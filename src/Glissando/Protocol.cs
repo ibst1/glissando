@@ -48,6 +48,8 @@ public enum FrameType : byte
     MirrorCarry = 38,    // id(1) on(1): a window dragged over the edge: the viewer's window follows the pointer until on=0
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
+    MirrorIdentity = 41, // id(1) + UTF-8: the mirrored window's DalSegno identity ("rule:<alias>" or "<exe>|<class>"), for the viewer PC's DalSegno
+    DalSegnoRules = 42,  // id(1) index(1) total(1) + a chunk of UTF-8: this PC's DalSegno rules, as DalSegno handed them over (opaque to Glissando)
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
     // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
@@ -306,6 +308,36 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
         p[15] = keyframe ? (byte)1 : (byte)0;
         data.CopyTo(p.AsSpan(MirrorChunkHeader));
         return new(FrameType.MirrorChunk, p);
+    }
+
+    /// <summary>The mirrored window's DalSegno identity (see <see cref="DalSegnoLink"/>); at most 250 characters.</summary>
+    public static Frame MirrorIdentity(byte id, string identity)
+    {
+        var t = Encoding.UTF8.GetBytes(identity.Length > 250 ? identity[..250] : identity);
+        var p = new byte[1 + t.Length];
+        p[0] = id;
+        t.CopyTo(p, 1);
+        return new(FrameType.MirrorIdentity, p);
+    }
+
+    public static string MirrorIdentityOf(Frame f) =>
+        f.Payload.Length > 1 ? Encoding.UTF8.GetString(f.Payload, 1, f.Payload.Length - 1) : "";
+
+    /// <summary>DalSegno's rules in chunks: id(1) index(1) total(1) + UTF-8. Up to 255 chunks of 380 bytes.</summary>
+    public static IEnumerable<Frame> DalSegnoRules(byte id, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        const int chunk = 380;
+        int total = Math.Max(1, (bytes.Length + chunk - 1) / chunk);
+        if (total > 255) throw new ArgumentException($"DalSegno's rules are too long to send ({bytes.Length} bytes)");
+        for (int i = 0; i < total; i++)
+        {
+            int start = i * chunk, len = Math.Max(0, Math.Min(chunk, bytes.Length - start));
+            var p = new byte[3 + len];
+            p[0] = id; p[1] = (byte)i; p[2] = (byte)total;
+            if (len > 0) bytes.AsSpan(start, len).CopyTo(p.AsSpan(3));
+            yield return new(FrameType.DalSegnoRules, p);
+        }
     }
 
     public static Frame MirrorEnd(byte id) => new(FrameType.MirrorEnd, [id]);

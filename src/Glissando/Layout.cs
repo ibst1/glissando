@@ -823,18 +823,8 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
     /// "DalSegno.OffScreens" property of DalSegno's hidden script window. 0 without DalSegno.</summary>
     public static uint OffScreens()
     {
-        IntPtr h = IntPtr.Zero;
-        var title = new System.Text.StringBuilder(512);
-        while ((h = FindWindowExW(IntPtr.Zero, h, "AutoHotkey", null)) != IntPtr.Zero)
-        {
-            title.Clear();
-            GetWindowTextW(h, title, title.Capacity);
-            var t = title.ToString();
-            // "...\DalSegno.ahk - AutoHotkey v2..." or the release's DalSegno.exe; not DalSegnoPower/DalSegnoProbe
-            if (t.Contains(@"\DalSegno.ahk", StringComparison.OrdinalIgnoreCase) || t.Contains(@"\DalSegno.exe", StringComparison.OrdinalIgnoreCase))
-                return (uint)(long)GetPropW(h, "DalSegno.OffScreens");
-        }
-        return 0;
+        var h = DalSegnoLink.FindWindow();
+        return h == IntPtr.Zero ? 0 : (uint)(long)GetPropW(h, "DalSegno.OffScreens");
     }
 
     private static uint DisplayBit(string deviceName)
@@ -843,10 +833,6 @@ public sealed record Layout(MonitorRect[] Mine, MonitorRect[] Peer, Point PeerOr
         return n >= 1 && n <= 32 ? 1u << (n - 1) : 0;
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string? className, string? title);
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder text, int max);
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern IntPtr GetPropW(IntPtr hWnd, string name);
 

@@ -227,6 +227,20 @@ public sealed class Session : IDisposable
             _mirrors[id] = m;
         }
         m.Start();
+        // The window's DalSegno identity goes along, so the DalSegno on the other PC places the mirror under it
+        // (DalSegnoLink). Asked off this thread: DalSegno may be the one waiting here (a /mirror rule).
+        byte mid = m.Id;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string identity = DalSegnoLink.IdentityOf(hwnd);
+                if (identity.Length == 0) return;
+                Log.Info($"mirror #{mid}: DalSegno identity \"{identity}\"");
+                for (int i = 0; i < 3; i++) Enqueue(Frame.MirrorIdentity(mid, identity)); // redundant, like MirrorBegin
+            }
+            catch (Exception ex) { Log.Warn("DalSegno identity: " + ex.Message); }
+        });
         // Started with the other PC's mouse over here (the tray menu clicked from there): that mouse goes on
         // driving this PC, so the window it just hid must not catch its clicks.
         if (_injector.Active) { Mirror.WindowHider.SetClickThrough(true); Mirror.WindowHider.StepAside(); }
@@ -581,6 +595,47 @@ public sealed class Session : IDisposable
             Log.Info(_s.AcceptPrintJobs ? $"printers sent: {all.Length}, default \"{def}\"" : "printers sent: none (printing from the other PC is off)");
         }
         catch (Exception ex) { Log.Warn("listing printers: " + ex.Message); }
+    }
+
+    // ---- DalSegno's rules (DalSegnoLink) ----
+
+    private byte _dalSegnoRulesId;
+    private (byte id, byte[]?[] chunks)? _dalSegnoRulesIn;
+
+    /// <summary>The other PC's DalSegno rules arrived whole (on the receive thread).</summary>
+    public event Action<string>? PeerDalSegnoRules;
+
+    /// <summary>The other PC was authenticated: the link is up (on the thread that authenticated it).</summary>
+    public event Action? AuthenticatedNow;
+
+    /// <summary>Send this PC's DalSegno rules, as DalSegno handed them over, to the other PC. False when unlinked.</summary>
+    public bool SendDalSegnoRules(string text)
+    {
+        if (!Authenticated) return false;
+        try
+        {
+            byte id = ++_dalSegnoRulesId;
+            int n = 0;
+            foreach (var f in Frame.DalSegnoRules(id, text)) { Enqueue(f); n++; }
+            Log.Info($"DalSegno rules sent to {PeerName}: {text.Length} characters in {n} frame(s)");
+            return true;
+        }
+        catch (Exception ex) { Log.Warn("DalSegno rules: " + ex.Message); return false; }
+    }
+
+    private void ReceiveDalSegnoRules(Frame f)
+    {
+        if (f.Payload.Length < 3) return;
+        byte id = f.Payload[0], index = f.Payload[1], total = f.Payload[2];
+        if (total == 0 || index >= total) return;
+        if (_dalSegnoRulesIn is not { } cur || cur.id != id || cur.chunks.Length != total)
+            _dalSegnoRulesIn = cur = (id, new byte[]?[total]);
+        cur.chunks[index] = f.Payload[3..];
+        if (cur.chunks.Any(c => c == null)) return;
+        _dalSegnoRulesIn = null;
+        string text = Encoding.UTF8.GetString(cur.chunks.SelectMany(c => c!).ToArray());
+        Log.Info($"DalSegno rules from {PeerName}: {text.Length} characters");
+        PeerDalSegnoRules?.Invoke(text);
     }
 
     private void ReceivePrinters(Frame f)
@@ -1001,6 +1056,7 @@ public sealed class Session : IDisposable
         else { PeerLocked = false; PeerPowerSaving = false; }
         // Listing printers can take seconds (network printers); the other PC's list stays known while unlinked.
         if (v) _ = Task.Run(SendPrinters);
+        if (v) AuthenticatedNow?.Invoke();
         StateChanged?.Invoke();
     }
 
@@ -1292,7 +1348,12 @@ public sealed class Session : IDisposable
             case FrameType.MirrorChunk:
             case FrameType.MirrorEnd:
             case FrameType.MirrorCarry:
+            case FrameType.MirrorIdentity:
                 if (Authenticated) MirrorReceived?.Invoke(f);
+                break;
+
+            case FrameType.DalSegnoRules:
+                if (Authenticated) ReceiveDalSegnoRules(f);
                 break;
 
             default:

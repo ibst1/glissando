@@ -209,6 +209,28 @@ public class MirrorFrameTests
     }
 
     [Fact]
+    public void MirrorIdentity_CarriesIdAndIdentity()
+    {
+        var f = RoundTrip(Frame.MirrorIdentity(15, "rule:rapportvy"));
+        Assert.Equal(15, Frame.MirrorIdOf(f));
+        Assert.Equal("rule:rapportvy", Frame.MirrorIdentityOf(f));
+        Assert.Equal("Viewer.exe|Höger", Frame.MirrorIdentityOf(RoundTrip(Frame.MirrorIdentity(1, "Viewer.exe|Höger"))));
+    }
+
+    [Fact]
+    public void DalSegnoRules_ChunksReassembleInAnyOrder()
+    {
+        var text = "DalSegnoRules 1\ncomputer=PC-A\nstamp=20261208101500\npositioned=rapport\n[Rules]\n"
+            + string.Concat(Enumerable.Range(0, 40).Select(i => $"regel{i}=/exe:msedge.exe /desktop:2 Förhandsgranskning {i}\n"));
+        var frames = Frame.DalSegnoRules(4, text).Select(RoundTrip).ToList();
+        Assert.True(frames.Count > 1);
+        Assert.All(frames, f => Assert.Equal(FrameType.DalSegnoRules, f.Type));
+        Assert.All(frames, f => Assert.Equal(frames.Count, f.Payload[2]));
+        var bytes = frames.OrderBy(f => f.Payload[1]).SelectMany(f => f.Payload[3..]).ToArray();
+        Assert.Equal(text, System.Text.Encoding.UTF8.GetString(bytes));
+    }
+
+    [Fact]
     public void Begin_CarriesSizeAndTitle()
     {
         var f = RoundTrip(Frame.MirrorBegin(3, 1920, 1080, "Rapport – Word"));
