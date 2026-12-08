@@ -244,6 +244,21 @@ internal static class WindowCapture
             for (int i = popups.Count - 1; i >= 0; i--) // EnumWindows lists top-most first
             {
                 var (h, c, f) = popups[i];
+                // A menu reaching past the window (a right-click near its edge) was cut off in the mirror, its
+                // outer part opening over nothing on the viewer's PC (2026-12-08). The window is hidden here, so
+                // its popups are too: move one that fits inside the window wholly into it, where the mirror shows
+                // it and clicks on it land.
+                int fw = f.Right - f.Left, fh = f.Bottom - f.Top;
+                if (hidden && (f.Left < r.Left || f.Top < r.Top || f.Right > r.Right || f.Bottom > r.Bottom)
+                    && fw <= r.Right - r.Left && fh <= r.Bottom - r.Top)
+                {
+                    int nx = Math.Clamp(f.Left, r.Left, r.Right - fw), ny = Math.Clamp(f.Top, r.Top, r.Bottom - fh);
+                    if (SetWindowPos(h, IntPtr.Zero, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+                    {
+                        f = new RECT { Left = nx, Top = ny, Right = nx + fw, Bottom = ny + fh };
+                        c = f;
+                    }
+                }
                 int cw = c.Right - c.Left, ch = c.Bottom - c.Top;
                 if (hidden && WindowHider.HidePopup(h) && PrintPopup(h, f, hdc, c.Left - r.Left, c.Top - r.Top, c.Left - f.Left, c.Top - f.Top, cw, ch))
                     continue;
@@ -261,14 +276,48 @@ internal static class WindowCapture
         using var pb = new Bitmap(fw, fh, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(pb);
         IntPtr phdc = g.GetHdc();
-        try
+        bool ok;
+        try { ok = PrintWindow(h, phdc, PW_RENDERFULLCONTENT); }
+        finally { g.ReleaseHdc(phdc); }
+        if (!ok) return false;
+        // A menu with a soft shadow (Edge's) is a layered window with see-through margins; copied as is, those
+        // came out as a black box round the menu (2026-12-08). When the picture carries real transparency, blend
+        // it; when its alpha is all one value (most windows' PrintWindow leaves it 0), copy it as before.
+        if (HasMixedAlpha(pb))
         {
-            if (!PrintWindow(h, phdc, PW_RENDERFULLCONTENT)) return false;
-            return BitBlt(hdc, dx, dy, w, ht, phdc, sx, sy, SRCCOPY);
+            using var dst = Graphics.FromHdc(hdc);
+            dst.DrawImage(pb, new Rectangle(dx, dy, w, ht), new Rectangle(sx, sy, w, ht), GraphicsUnit.Pixel);
+            return true;
         }
+        phdc = g.GetHdc();
+        try { return BitBlt(hdc, dx, dy, w, ht, phdc, sx, sy, SRCCOPY); }
         finally { g.ReleaseHdc(phdc); }
     }
 
+    /// <summary>Whether a 32bpp picture has both see-through and solid pixels (a sample of rows).</summary>
+    private static bool HasMixedAlpha(Bitmap b)
+    {
+        var data = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            bool clear = false, solid = false;
+            var row = new byte[data.Stride];
+            for (int y = 0; y < b.Height; y += Math.Max(1, b.Height / 16))
+            {
+                Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, data.Stride);
+                for (int x = 3; x < b.Width * 4; x += 4 * Math.Max(1, b.Width / 64))
+                {
+                    if (row[x] == 0) clear = true; else if (row[x] == 255) solid = true;
+                    if (clear && solid) return true;
+                }
+            }
+            return false;
+        }
+        finally { b.UnlockBits(data); }
+    }
+
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    private const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
     [DllImport("user32.dll")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
 
     private static ImageCodecInfo? _jpeg;
