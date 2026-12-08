@@ -79,8 +79,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorItem;
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
-    private readonly ToolStripMenuItem _phoneItem;
-    private Phone.PhoneLink? _phone;
+    private Phone.SatelliteHub? _phone;
     private readonly Printing.PrintFolder _printFolder;
     private readonly System.Threading.Timer _outboxWatch;
     private int _filesSent;
@@ -152,9 +151,6 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _mirrorListItem.DropDownOpening += (_, _) => RebuildMirrorList();
         _mirrorListItem.DropDown.Closing += (_, e) => { if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true; };
         _printItem = new ToolStripMenuItem("Print on the other PC");
-        _phoneItem = new ToolStripMenuItem("Phone");
-        _phoneItem.DropDownItems.Add(new ToolStripMenuItem("(none)") { Enabled = false });   // so the arrow shows
-        _phoneItem.DropDownOpening += (_, _) => RebuildPhoneMenu();
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
         var menu = _menu = new ContextMenuStrip();
@@ -168,7 +164,6 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add(_mirrorListItem);
         menu.Items.Add(_printItem);
         menu.Items.Add("Send files to the other PC...", null, (_, _) => SendFilesDialog());
-        menu.Items.Add(_phoneItem);
         _networkSeparator = new ToolStripSeparator { Visible = false };
         menu.Items.Add(_networkSeparator);
         menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
@@ -338,6 +333,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
         _session.Start();
         StartPhone();
+        StartScreenServer();
         UpdateTray();
     }
 
@@ -852,14 +848,15 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.KeyboardFollowsCursor = working.KeyboardFollowsCursor; // forgotten here at first, like the two below
         _settings.HideMirroredWindow = working.HideMirroredWindow;   // these two were never copied: the boxes looked dead
         _settings.PowerSaveWhenIdle = working.PowerSaveWhenIdle;
+        bool offerChanged = _settings.OfferAsScreen != working.OfferAsScreen;
+        _settings.OfferAsScreen = working.OfferAsScreen;
         _settings.Wormholes = working.Wormholes;
         _settings.AutoUpdate = working.AutoUpdate;
         Layout.WormholesEnabled = working.Wormholes;
         _settings.UdpMirror = working.UdpMirror;
         _settings.NetworkAtWork = working.NetworkAtWork;
         _settings.MirrorFrameColor = working.MirrorFrameColor;
-        _settings.PhoneEdge = working.PhoneEdge;      // dragged on the Screens tab
-        _settings.PhoneMonitor = working.PhoneMonitor;
+        bool phoneChanged = MergeSatellites(working.Satellites);   // added, removed and dragged on the Screens tab only
         _settings.Placements = working.Placements;
         try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         Log.Info($"settings saved: ble={_settings.Ble} peer origin=({_settings.PeerX},{_settings.PeerY}) capture={_settings.CaptureEnabled}");
@@ -874,9 +871,48 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             return;
         }
         _session.ApplySettings();
+        if (offerChanged) StartScreenServer();
+        if (phoneChanged)
+        {
+            Log.Info($"satellites changed on the Screens tab: {_settings.Satellites.Count} now");
+            StartPhone();
+        }
     }
 
-    // ---- the phone (Glissando's Android app) ----
+    /// <summary>The dialog's satellites into the live settings: where each lies from the dialog, and the id and name
+    /// the hub filled in meanwhile from the live entry, which the dialog's copy predates. True when one was added or
+    /// removed (the hub starts over); a moved one takes effect at once.</summary>
+    private bool MergeSatellites(List<SatelliteScreen> edited)
+    {
+        var live = _settings.Satellites;
+        var merged = edited.Select(w =>
+        {
+            var l = live.FirstOrDefault(x => x.Key == w.Key);
+            if (l == null) return w.Clone();
+            l.Edge = w.Edge;
+            l.Monitor = w.Monitor;
+            l.OnPeer = w.OnPeer;
+            return l;
+        }).ToList();
+        bool changed = merged.Count != live.Count || merged.Any(m => !live.Contains(m));
+        _settings.Satellites = merged;
+        return changed;
+    }
+
+    // ---- screen satellites (phones, Raspberry Pis) ----
+
+    private Phone.SatelliteServer? _screenServer;
+
+    /// <summary>This PC offered to other PCs as a screen they drive (Settings.OfferAsScreen).</summary>
+    private void StartScreenServer()
+    {
+        _screenServer?.Dispose();
+        _screenServer = null;
+        if (!_settings.OfferAsScreen) return;
+        _screenServer = new Phone.SatelliteServer(_settings,
+            () => !_session.LocalLocked && !_capture.Remote && !_session.Controlled);
+        _screenServer.Start();
+    }
 
     private void StartPhone()
     {
@@ -884,35 +920,24 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _phone = null;
         _capture.CanEnterPhone = null;
         _injector.CanRelayToPhone = null;
-        if (!_settings.PhoneEnabled) return;
-        var phone = _phone = new Phone.PhoneLink(_settings, _capture, _injector);
-        _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
-        _injector.CanRelayToPhone = () => phone.Authenticated && !_session.LocalLocked;
-        phone.StateChanged += () => _window.BeginInvoke(() =>
+        _session.PhonePlacement = null;
+        _session.PeerPhoneReached = null;
+        if (_settings.Satellites.Count == 0) { _session.SendPhonePlace(); return; }
+        var phone = _phone = new Phone.SatelliteHub(_settings, _capture, _injector);
+        _capture.CanEnterPhone = () => phone.AnyLinked && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
+        _injector.CanRelayToPhone = () => phone.AnyLinked && !_session.LocalLocked;
+        _session.PhonePlacement = phone.PeerPlacements;
+        _session.PeerPhoneReached = (c, driving) => !_session.LocalLocked && phone.FromPeer(c, driving);
+        // A satellite at the other PC's screen linked or lost: that PC learns whether its edge leads there now.
+        string sent = "";
+        phone.StateChanged += () =>
         {
-            if (_phoneItem.DropDown.Visible) RebuildPhoneMenu();
-        });
-        phone.Start();
-    }
-
-    private void RebuildPhoneMenu()
-    {
-        foreach (ToolStripItem old in _phoneItem.DropDownItems.Cast<ToolStripItem>().ToList()) old.Dispose();
-        _phoneItem.DropDownItems.Clear();
-        var items = _phoneItem.DropDownItems;
-        items.Add(new ToolStripMenuItem(_phone?.Describe() ?? "Phone: off") { Enabled = false });
-        var use = new ToolStripMenuItem("Use a phone with Glissando's Android app") { Checked = _settings.PhoneEnabled };
-        use.Click += (_, _) =>
-        {
-            _settings.PhoneEnabled = !_settings.PhoneEnabled;
-            try { _settings.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
-            Log.Info($"phone {(_settings.PhoneEnabled ? "on" : "off")}");
-            StartPhone();
+            string now = string.Join(";", phone.PeerPlacements());
+            if (now == sent) return;
+            sent = now;
+            _session.SendPhonePlace();
         };
-        items.Add(use);
-        var place = new ToolStripMenuItem("Where the phone lies: drag it on the Screens tab...");
-        place.Click += (_, _) => OpenSettings();
-        items.Add(place);
+        phone.Start();
     }
 
     private static void OpenPath(string path)
@@ -950,6 +975,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             CloseAllMirrorReceivers();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             _phone?.Dispose();
+            _screenServer?.Dispose();
             _session.Dispose();
             _capture.Dispose();
             // One exit took 44 s with nothing logged (2026-09-15); say how long the teardown took.

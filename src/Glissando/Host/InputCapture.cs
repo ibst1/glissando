@@ -39,6 +39,10 @@ public sealed class InputCapture : IDisposable
     /// <summary>The phone is linked and may be driven now.</summary>
     public Func<bool>? CanEnterPhone { get; set; }
 
+    /// <summary>The other PC's phone lies at this edge of my screens: where the cursor goes over to it (Target.X =
+    /// along its edge, 0..65535). Crossing it drives the other PC, which relays to its phone (Frame.PhoneCross).</summary>
+    public Func<Point, int, int, Crossing?>? PeerPhoneCrossing { get; set; }
+
     /// <summary>Remote-mode frames go to whichever machine is being driven.</summary>
     private void Emit(Frame f)
     {
@@ -636,7 +640,9 @@ public sealed class InputCapture : IDisposable
         var at = ToLocal(cur);
         if ((CanEnter?.Invoke() ?? false) && Layout.FindCrossing(at, dx, dy) is Crossing c) { EnterRemote(c); return; }
         // The other PC's edge wins where both would fit; elsewhere an outer edge may lead to the phone.
-        if ((CanEnterPhone?.Invoke() ?? false) && PhoneCrossing?.Invoke(at, dx, dy) is Crossing pc) EnterRemote(pc, phone: true);
+        if ((CanEnterPhone?.Invoke() ?? false) && PhoneCrossing?.Invoke(at, dx, dy) is Crossing pc) { EnterRemote(pc, phone: true); return; }
+        // The other PC's phone at this edge: the other PC drives it for us.
+        if ((CanEnter?.Invoke() ?? false) && PeerPhoneCrossing?.Invoke(at, dx, dy) is Crossing ppc) EnterRemote(ppc, viaPeerPhone: true);
     }
 
     /// <summary>Mouse-move frames produced while remote (diagnostics).</summary>
@@ -666,7 +672,7 @@ public sealed class InputCapture : IDisposable
     /// <summary>This PC's own mouse moved on purpose while PointerAway.</summary>
     public event Action? LocalMouseWhilePointerAway;
 
-    private void EnterRemote(Crossing c, bool phone = false, bool keepPeerCursor = false)
+    private void EnterRemote(Crossing c, bool phone = false, bool keepPeerCursor = false, bool viaPeerPhone = false)
     {
         lock (_modeGate)
         {
@@ -677,10 +683,57 @@ public sealed class InputCapture : IDisposable
             _keysDown.Clear();
             _buttonsDown.Clear();
             Log.Info(phone ? $"entering the phone: {c.Dir} at {c.Target.X * 100 / 65535}% along its edge"
+                : viaPeerPhone ? $"entering the other PC's phone: {c.Dir} at {c.Target.X * 100 / 65535}% along its edge"
                 : keepPeerCursor ? "entering remote where its cursor is (this mouse takes over the one pointer)" : $"entering remote: {c.Dir} -> peer {c.Target}");
-            Emit(keepPeerCursor ? Frame.EnterWhereCursorIs(c) : Frame.Enter(c));
+            Emit(viaPeerPhone ? Frame.PhoneCross(c) : keepPeerCursor ? Frame.EnterWhereCursorIs(c) : Frame.Enter(c));
         }
         EnteredRemote?.Invoke();
+    }
+
+    /// <summary>Driving the other PC, its cursor went over its edge to the phone (which is linked to this PC):
+    /// drive the phone from here on, entering at <paramref name="c"/>. False if not driving the other PC.</summary>
+    public bool SwitchToPhone(Crossing c)
+    {
+        lock (_modeGate)
+        {
+            if (!Remote || ToPhone) return false;
+            ReleaseHeld();
+            Emit(Frame.Leave());   // the other PC has let go already; this makes sure
+            ToPhone = true;
+            Log.Info($"entering the phone from the other PC's screen: {c.Dir} at {c.Target.X * 100 / 65535}% along its edge");
+            Emit(Frame.Enter(c));
+            return true;
+        }
+    }
+
+    /// <summary>The phone's pointer came back over its edge, which lies at the other PC's screen: drive the other
+    /// PC again from <paramref name="c"/> (its pixels). If it cannot be driven now, control comes home.</summary>
+    public void SwitchToPeer(Crossing c)
+    {
+        bool home = false;
+        lock (_modeGate)
+        {
+            if (!Remote || !ToPhone) return;
+            if (!(CanEnter?.Invoke() ?? false)) home = true;
+            else
+            {
+                ReleaseHeld();
+                Emit(Frame.Leave());
+                ToPhone = false;
+                Log.Info($"back from the phone onto the other PC: {c.Dir} -> peer {c.Target}");
+                Emit(Frame.Enter(c));
+            }
+        }
+        if (home) LeaveRemote(null);
+    }
+
+    /// <summary>Lets go of what is held on the machine being driven (before switching to the other one).</summary>
+    private void ReleaseHeld()
+    {
+        foreach (var k in _keysDown.ToArray()) Emit(Frame.Key(k.vk, k.scan, true, k.ext));
+        foreach (var b in _buttonsDown.ToArray()) Emit(Frame.MouseButton(b, false));
+        _keysDown.Clear();
+        _buttonsDown.Clear();
     }
 
     private void LeaveRemote(Crossing? back)

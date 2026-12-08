@@ -26,6 +26,8 @@ import kotlin.math.min
 class GlissandoService : AccessibilityService() {
     companion object {
         private const val TAG = "Glissando"
+        /** Apps that refuse to run while a service like this one is switched on (Swedish BankID). */
+        val PAUSE_FOR = setOf("com.bankid.bus")
         @Volatile var instance: GlissandoService? = null
             private set
     }
@@ -33,12 +35,14 @@ class GlissandoService : AccessibilityService() {
     private lateinit var main: Handler
     private lateinit var pointer: PointerOverlay
     private var ble: BlePeripheral? = null
-    private var crypto: Crypto? = null
+    private var crypto: LinkCrypto? = null
     private var generation = 0
 
     // handshake
     private var myNonce = Crypto.nonce16()
     private var authenticated = false
+    private var acked = false     // the PC answered our hello
+    private var heard = false     // the PC's own hello arrived (and with it, from version 2, the link key)
     private var pcName = ""
     private var lastFromPc = 0L
     private var lastHello = 0L
@@ -63,19 +67,73 @@ class GlissandoService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         main = Handler(Looper.getMainLooper())
+        Restarter.clearNote(this)
+        // Switched back on while BankID is still in front: off again, and try once more in a minute.
+        val front = try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
+        if (front != null && front in PAUSE_FOR && Prefs.pauseForBankId(this)) {
+            pausedFor = front
+            Prefs.setPausedForBankId(this, true)
+            Restarter.schedule(this)
+            main.post { disableSelf(); Restarter.hideService(this, true) }
+            return
+        }
+        Prefs.setPausedForBankId(this, false)
+        GlissandoTile.update(this)
         pointer = PointerOverlay(this)
         restartLink()
         main.postDelayed(watchdog, 500)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg in PAUSE_FOR && Prefs.pauseForBankId(this)) pauseFor(pkg)
+    }
     override fun onInterrupt() {}
+
+    private var pausedFor: String? = null
+
+    /** BankID will not identify anyone while an accessibility service that can tap and read the screen is on, so
+     *  the service switches itself off: the pointer goes back to the PC, the link closes, and the user turns it
+     *  on again afterwards (Tillgänglighet, or the accessibility shortcut if one is set for Glissando). */
+    private fun pauseFor(pkg: String) {
+        if (pausedFor != null) return
+        pausedFor = pkg
+        Log.i(TAG, "$pkg in front: switching the service off")
+        if (active && authenticated) {
+            val along = if (homeDir == Dir.LEFT || homeDir == Dir.RIGHT) y / (h - 1) else x / (w - 1)
+            send(FrameType.PHONE_RETURN, Frame.u16Bytes((along.coerceIn(0f, 1f) * 65535).toInt()) + byteArrayOf(homeDir.toByte()))
+        }
+        if (authenticated) send(FrameType.BYE)
+        leave()
+        Prefs.setPausedForBankId(this, true)
+        Restarter.schedule(this)
+        val back = if (Restarter.canSwitchOn(this)) "Den slås på igen om en minut." else "Om en minut får du en notis för att slå på den igen."
+        try {
+            android.widget.Toast.makeText(this, "Glissando är avstängd så att BankID fungerar. $back", android.widget.Toast.LENGTH_LONG).show()
+        } catch (e: Exception) { Log.w(TAG, "toast: ${e.message}") }
+        // Give the goodbye a moment to leave over Bluetooth before everything is torn down.
+        main.postDelayed({ disableSelf(); Restarter.hideService(this, true) }, 150)
+    }
+
+    /** Off by hand (the Quick Settings tile): pointer home, goodbye, and no restart. */
+    fun switchOff() {
+        Prefs.setPausedForBankId(this, false)
+        if (active && authenticated) {
+            val along = if (homeDir == Dir.LEFT || homeDir == Dir.RIGHT) y / (h - 1) else x / (w - 1)
+            send(FrameType.PHONE_RETURN, Frame.u16Bytes((along.coerceIn(0f, 1f) * 65535).toInt()) + byteArrayOf(homeDir.toByte()))
+        }
+        if (authenticated) send(FrameType.BYE)
+        leave()
+        main.postDelayed({ disableSelf() }, 150)
+    }
 
     override fun onDestroy() {
         instance = null
         stopLink()
         if (::pointer.isInitialized) pointer.hide()
-        Status.set("tjänsten är avstängd")
+        GlissandoTile.update(this)
+        Status.set(if (pausedFor != null) (if (Restarter.canSwitchOn(this)) "avstängd för BankID, slås på igen om en minut" else "avstängd för BankID: slå på igen under Tillgänglighet") else "tjänsten är avstängd")
         super.onDestroy()
     }
 
@@ -95,7 +153,7 @@ class GlissandoService : AccessibilityService() {
         val gen = ++generation
         Status.set("förbereder nyckeln…")
         Thread {
-            val c = Crypto(pass)   // 200 000 rounds of PBKDF2: a second or so
+            val c = LinkCrypto(Crypto.deriveKey(pass))   // 200 000 rounds of PBKDF2: a second or so
             main.post {
                 if (gen != generation) return@post
                 crypto = c
@@ -114,6 +172,9 @@ class GlissandoService : AccessibilityService() {
 
     private fun onLink(up: Boolean) {
         authenticated = false
+        acked = false
+        heard = false
+        crypto?.endSession()
         leave()
         if (up) {
             myNonce = Crypto.nonce16()
@@ -131,7 +192,7 @@ class GlissandoService : AccessibilityService() {
         lastHello = SystemClock.uptimeMillis()
         val size = pointer.screenSize()
         val name = (Build.MANUFACTURER + " " + Build.MODEL).trim().toByteArray(Charsets.UTF_8).let { if (it.size > 40) it.copyOf(40) else it }
-        send(FrameType.PHONE_HELLO, byteArrayOf(1) + myNonce + Frame.u16Bytes(size.x) + Frame.u16Bytes(size.y) + name)
+        send(FrameType.PHONE_HELLO, byteArrayOf(2) + myNonce + Frame.u16Bytes(size.x) + Frame.u16Bytes(size.y) + Prefs.deviceId(this) + name)
     }
 
     private fun onPacket(packet: ByteArray) {
@@ -140,18 +201,27 @@ class GlissandoService : AccessibilityService() {
         lastFromPc = SystemClock.uptimeMillis()
         when (f.type) {
             FrameType.PHONE_HELLO -> {
-                if (f.payload.size < 17 || f.payload[0].toInt() != 1) return
+                if (f.payload.size < 17 || f.payload[0].toInt() < 1) return
                 pcName = String(f.payload, 17, f.payload.size - 17, Charsets.UTF_8)
                 send(FrameType.HELLO_ACK, f.payload.copyOfRange(1, 17))
+                if (f.payload[0].toInt() >= 2 && crypto?.session == null) crypto?.startSession(f.payload.copyOfRange(1, 17), myNonce)
+                heard = true
+                checkLoggedIn()
             }
-            FrameType.HELLO_ACK -> if (f.payload.contentEquals(myNonce) && !authenticated) {
-                authenticated = true
-                Status.set("ihopkopplad med $pcName")
+            FrameType.HELLO_ACK -> if (f.payload.contentEquals(myNonce)) {
+                acked = true
+                checkLoggedIn()
             }
             FrameType.PING -> send(FrameType.PONG, f.payload)
             FrameType.BYE -> { leave(); authenticated = false; Status.set("$pcName har stängt av") }
             else -> if (authenticated) control(f)
         }
+    }
+
+    private fun checkLoggedIn() {
+        if (authenticated || !acked || !heard) return
+        authenticated = true
+        Status.set("ihopkopplad med $pcName")
     }
 
     private val watchdog = object : Runnable {

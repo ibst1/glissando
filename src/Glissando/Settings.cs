@@ -145,13 +145,13 @@ public sealed class Settings
     /// the tray menu; "" = the other PC's default printer.</summary>
     public string PrintPrinter { get; set; } = "";
 
-    /// <summary>Drive a phone running Glissando's Android app as one more screen (Phone/PhoneLink.cs).</summary>
+    /// <summary>Phones (Glissando's Android app) and Linux machines (glissando-pi) driven as more screens of this PC,
+    /// each at an edge of one of its screens (Phone/SatelliteHub.cs). Added and placed on the Screens tab.</summary>
+    public List<SatelliteScreen> Satellites { get; set; } = [];
+
+    /// <summary>Before several satellites: one phone. Read from old settings files and moved into Satellites.</summary>
     public bool PhoneEnabled { get; set; }
-
-    /// <summary>Which side of the screen the phone lies on.</summary>
     public Dir PhoneEdge { get; set; } = Dir.Right;
-
-    /// <summary>The screen (Windows' display number) whose edge leads to the phone; 0 = any screen's outer edge on that side.</summary>
     public int PhoneMonitor { get; set; }
 
     /// <summary>Print on both sides of the paper: files chosen in the tray menu and those in the print folder itself.</summary>
@@ -204,6 +204,10 @@ public sealed class Settings
 
     /// <summary>After a few minutes without input, ping only every 10 s so the BLE link can idle (first move after that is slower).</summary>
     public bool PowerSaveWhenIdle { get; set; }
+
+    /// <summary>Offer this PC to other Glissando PCs as a screen they can add and drive, mouse and keyboard only, as
+    /// they drive a phone or a Pi (Phone/SatelliteServer.cs): how a third and further PCs join in.</summary>
+    public bool OfferAsScreen { get; set; }
 
     /// <summary>An edge with no screen of the other PC next to it still leads to the one straight ahead.</summary>
     public bool Wormholes { get; set; } = true;
@@ -277,6 +281,11 @@ public sealed class Settings
                 foreach (var k in s.Placements.Keys.Where(k => !Layout.IsCompleteSetupKey(k)).ToArray()) s.Placements.Remove(k);
                 s.KeepaliveMs = Math.Clamp(s.KeepaliveMs, 200, 10_000);
                 s.PeerTimeoutMs = Math.Clamp(s.PeerTimeoutMs, 1000, 60_000);
+                if (s.PhoneEnabled)
+                {
+                    if (s.Satellites.Count == 0) s.Satellites.Add(new SatelliteScreen { Edge = s.PhoneEdge, Monitor = s.PhoneMonitor });
+                    s.PhoneEnabled = false;
+                }
                 if (s.HadPlainPassphrase)
                 {
                     try { s.Save(); Log.Info("settings: the passphrase is now stored encrypted"); }
@@ -298,7 +307,12 @@ public sealed class Settings
         File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
     }
 
-    public Settings Clone() => (Settings)MemberwiseClone();
+    public Settings Clone()
+    {
+        var c = (Settings)MemberwiseClone();
+        c.Satellites = Satellites.Select(x => x.Clone()).ToList();
+        return c;
+    }
 
     // ---- start with Windows (HKCU Run key; no admin needed) ----
 
@@ -326,4 +340,24 @@ public sealed class Settings
             catch (Exception ex) { Log.Warn("start with Windows: " + ex.Message); }
         }
     }
+}
+
+/// <summary>One phone or Linux machine at an edge of this PC's screens.</summary>
+public sealed class SatelliteScreen
+{
+    /// <summary>This entry, across the settings dialog's working copy and back.</summary>
+    public string Key { get; set; } = Guid.NewGuid().ToString("N");
+    /// <summary>The id the satellite sends in its hello (hex); "" until one has been found and claimed for this entry.</summary>
+    public string Id { get; set; } = "";
+    /// <summary>Its own name for itself, as last heard.</summary>
+    public string Name { get; set; } = "";
+    /// <summary>Which side of the screen it lies on.</summary>
+    public Dir Edge { get; set; } = Dir.Right;
+    /// <summary>The screen (Windows' display number) whose edge leads to it; 0 = any screen's outer edge on that side.</summary>
+    public int Monitor { get; set; }
+    /// <summary>It lies at the other PC's screen: Edge and Monitor are that PC's, and that PC says when its cursor goes
+    /// over (Frame.PhoneCross).</summary>
+    public bool OnPeer { get; set; }
+
+    public SatelliteScreen Clone() => (SatelliteScreen)MemberwiseClone();
 }

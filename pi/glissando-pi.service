@@ -1,0 +1,14 @@
+[Unit]
+Description=Glissando screen satellite (this machine as one more screen of a Glissando PC)
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/bin/python3 -m glissando_pi --config /etc/glissando-pi.conf
+WorkingDirectory=/opt/glissando-pi
+Environment=PYTHONPATH=/opt/glissando-pi
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

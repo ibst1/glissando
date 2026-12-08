@@ -52,9 +52,12 @@ public enum FrameType : byte
     MirrorIdentity = 43, // id(1) + UTF-8: the mirrored window's DalSegno identity ("rule:<alias>" or "<exe>|<class>"), for the viewer PC's DalSegno
     DalSegnoRules = 44,  // id(1) index(1) total(1) + a chunk of UTF-8: this PC's DalSegno rules, as DalSegno handed them over (opaque to Glissando)
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
+    // A phone linked to one PC but lying at an edge of the other PC's screens (placed on the Screens tab).
+    PhonePlace = 50,     // n(1) + n x { tag(1) edge(1) monitor(i32) segment(1) segments(1) }: satellite PC -> other PC: the linked satellites lying at the receiver's screens (its display numbers); n=0: none now
+    PhoneCross = 51,     // along(i32, 0..65535) tag(i32) dir(1), as Enter: other PC -> satellite PC: its cursor went over that edge to that satellite (driven by the satellite PC, or by its own mouse: then this starts the satellite PC relaying it)
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
     // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
-    PhoneHello = 60,     // version(1)=1 nonce(16) [from the phone: width(u16) height(u16)] name(UTF-8); answered with HelloAck
+    PhoneHello = 60,     // version(1) nonce(16) [from the satellite: width(u16) height(u16) (v2: id(8))] name(UTF-8); answered with HelloAck. v2 = link keys (LinkCrypto)
     PhoneEnter = 61,     // along(u16, 0..65535 along the phone's edge) dir(1): this PC's cursor went over to the phone
     PhoneReturn = 62,    // along(u16) dir(1): the phone's pointer went back over its edge toward this PC
     PhoneKey = 63,        // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) + the typed text (UTF-8)
@@ -187,6 +190,39 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
 
     public bool EnterKeepsCursor => Type == FrameType.Enter && Payload.Length >= 10 && Payload[9] == 1;
     public static Frame ReturnEdge(Crossing c) => CrossingFrame(FrameType.ReturnEdge, c);
+    public static Frame PhoneCross(Crossing c) => CrossingFrame(FrameType.PhoneCross, c);
+
+    public static Frame PhonePlace(IReadOnlyList<PeerSatellite> places)
+    {
+        int n = Math.Min(places.Count, 255);
+        var p = new byte[1 + n * 8];
+        p[0] = (byte)n;
+        for (int i = 0; i < n; i++)
+        {
+            var (tag, edge, monitor, seg, segs) = places[i];
+            int o = 1 + i * 8;
+            p[o] = tag;
+            p[o + 1] = (byte)edge;
+            BinaryPrimitives.WriteInt32LittleEndian(p.AsSpan(o + 2), monitor);
+            p[o + 6] = (byte)seg;
+            p[o + 7] = (byte)segs;
+        }
+        return new(FrameType.PhonePlace, p);
+    }
+
+    public PeerSatellite[] ReadPhonePlace()
+    {
+        if (Payload.Length < 1) return [];
+        int n = Math.Min(Payload[0], (Payload.Length - 1) / 8);
+        var list = new List<PeerSatellite>();
+        for (int i = 0; i < n; i++)
+        {
+            int o = 1 + i * 8;
+            if (Payload[o + 1] > 3) continue;
+            list.Add(new(Payload[o], (Dir)Payload[o + 1], I32(o + 2), Payload[o + 6], Math.Max((byte)1, Payload[o + 7])));
+        }
+        return list.ToArray();
+    }
 
     private static Frame CrossingFrame(FrameType t, Crossing c)
     {
@@ -554,10 +590,14 @@ public sealed class Crypto : IDisposable
 
     public const int Overhead = 8 + 16;
 
-    public Crypto(string passphrase, bool isCentral, byte channel = 0)
+    public Crypto(string passphrase, bool isCentral, byte channel = 0) : this(DeriveKey(passphrase), isCentral, channel) { }
+
+    /// <summary>The passphrase's key: 200 000 rounds of PBKDF2, a noticeable fraction of a second.</summary>
+    public static byte[] DeriveKey(string passphrase) => Rfc2898DeriveBytes.Pbkdf2(passphrase, Salt, 200_000, HashAlgorithmName.SHA256, 32);
+
+    public Crypto(byte[] key, bool isCentral, byte channel = 0)
     {
         _channel = channel;
-        var key = Rfc2898DeriveBytes.Pbkdf2(passphrase, Salt, 200_000, HashAlgorithmName.SHA256, 32);
         _aes = new AesGcm(key, 16);
         _dirSend = isCentral ? (byte)1 : (byte)2;
         _dirRecv = isCentral ? (byte)2 : (byte)1;
@@ -616,6 +656,69 @@ public sealed class Crypto : IDisposable
     }
 
     public void Dispose() => _aes.Dispose();
+}
+
+/// <summary>
+/// The crypto of one screen-satellite link (a phone, a Raspberry Pi), where one PC talks to several satellites and
+/// several satellites to one PC under the same passphrase. Each side's counters start from its own clock, so two
+/// links sealing under the passphrase's key could reuse a nonce: GCM's one fatal mistake. Satellites that say
+/// version 2 in their hello therefore move to a key of their own for the link, HMAC-SHA256(passphrase key,
+/// "Glissando-link-v2" || central's nonce || peripheral's nonce), as soon as each side holds both nonces. The
+/// handshake (hellos, acks, pings) stays under the passphrase's key, a handful of frames; once the link key is in
+/// use nothing else is accepted under the passphrase's. Version 1 apps keep the passphrase's key throughout.
+/// </summary>
+public sealed class LinkCrypto
+{
+    private readonly byte[] _key;
+    private readonly bool _central;
+    private readonly byte _channel;
+    private readonly Crypto _base;
+    private readonly Crypto _baseSealer;
+    private volatile Crypto? _session;
+
+    /// <param name="baseSealer">One sealer shared by every link of this PC under the passphrase's key, so its
+    /// counter, and so its nonces, never repeat across them.</param>
+    public LinkCrypto(byte[] key, bool isCentral, byte channel, Crypto? baseSealer = null)
+    {
+        _key = key;
+        _central = isCentral;
+        _channel = channel;
+        _base = new Crypto(key, isCentral, channel);
+        _baseSealer = baseSealer ?? _base;
+    }
+
+    public bool HasSession => _session != null;
+
+    public static byte[] SessionKey(byte[] key, ReadOnlySpan<byte> centralNonce, ReadOnlySpan<byte> peripheralNonce)
+    {
+        var label = Encoding.ASCII.GetBytes("Glissando-link-v2");
+        var data = new byte[label.Length + centralNonce.Length + peripheralNonce.Length];
+        label.CopyTo(data, 0);
+        centralNonce.CopyTo(data.AsSpan(label.Length));
+        peripheralNonce.CopyTo(data.AsSpan(label.Length + centralNonce.Length));
+        return HMACSHA256.HashData(key, data);
+    }
+
+    public void StartSession(ReadOnlySpan<byte> centralNonce, ReadOnlySpan<byte> peripheralNonce)
+        => _session = new Crypto(SessionKey(_key, centralNonce, peripheralNonce), _central, _channel);
+
+    public void EndSession() => _session = null;
+
+    public static bool IsHandshake(FrameType t) => t is FrameType.PhoneHello or FrameType.HelloAck or FrameType.Ping or FrameType.Pong;
+
+    public byte[] Seal(Frame f)
+        => (_session is { } s && !IsHandshake(f.Type) ? s : _baseSealer).Seal(f.Encode());
+
+    /// <summary>Opens a packet under the link's key or the passphrase's; under the latter only handshake frames
+    /// pass once the link's key is in use.</summary>
+    public bool Open(ReadOnlySpan<byte> packet, out Frame frame)
+    {
+        frame = default!;
+        var s = _session;
+        if (s != null && s.Open(packet, out var plain)) return Frame.TryDecode(plain, out frame);
+        if (!_base.Open(packet, out plain) || !Frame.TryDecode(plain, out frame)) return false;
+        return s == null || IsHandshake(frame.Type);
+    }
 }
 
 /// <summary>
@@ -715,3 +818,7 @@ public static class MovePacing
         return (int)Math.Clamp(rttMs / 3, 15, MaxGapMs);
     }
 }
+
+/// <summary>A phone or Pi linked to the other PC but lying at an edge of this PC's screens (Frame.PhonePlace):
+/// its tag (sent back in PhoneCross), the edge, this PC's display number, and its part of a shared edge.</summary>
+public readonly record struct PeerSatellite(byte Tag, Dir Edge, int Monitor, int Segment, int Segments);
