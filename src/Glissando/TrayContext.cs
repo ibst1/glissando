@@ -195,7 +195,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
                     int ms = (int)((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000 / System.Diagnostics.Stopwatch.Frequency);
                     int cur;
                     while (ms > (cur = Volatile.Read(ref Session.UiLagMaxMs)) && Interlocked.CompareExchange(ref Session.UiLagMaxMs, ms, cur) != cur) { }
-                    if (ms > 500) Log.Warn($"UI thread answered after {ms} ms (it runs the input hooks)");
+                    if (ms > 500) Log.Warn($"UI thread answered after {ms} ms (tray, mirrors, clipboard; the input hooks and raw input run on their own thread)");
                 });
             }
             catch { }
