@@ -174,6 +174,16 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
     public static Frame TypedKey(ushort vk, ushort scan, bool up, bool extended) => new(FrameType.TypedKey, Key(vk, scan, up, extended).Payload);
 
     public static Frame Enter(Crossing c) => CrossingFrame(FrameType.Enter, c);
+
+    /// <summary>Enter, but the receiver's cursor stays where it is: this PC's mouse takes over the one pointer,
+    /// which the other PC's own mouse left over there (a 10th byte = 1; older versions read a plain Enter).</summary>
+    public static Frame EnterWhereCursorIs(Crossing c)
+    {
+        var f = CrossingFrame(FrameType.Enter, c);
+        return new(FrameType.Enter, [.. f.Payload, 1]);
+    }
+
+    public bool EnterKeepsCursor => Type == FrameType.Enter && Payload.Length >= 10 && Payload[9] == 1;
     public static Frame ReturnEdge(Crossing c) => CrossingFrame(FrameType.ReturnEdge, c);
 
     private static Frame CrossingFrame(FrameType t, Crossing c)

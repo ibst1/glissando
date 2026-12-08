@@ -323,6 +323,7 @@ public sealed class InputCapture : IDisposable
                     LastLocalMouseTicks = Stopwatch.GetTimestamp();
                     if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
                     LocalMouseUsed?.Invoke();
+                    if (PointerAway && !BeingControlled) LocalMouseWhilePointerAway?.Invoke();
                     if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
                 }
                 if (msg is Native.WM_LBUTTONDOWN or Native.WM_RBUTTONDOWN or Native.WM_MBUTTONDOWN or Native.WM_XBUTTONDOWN)
@@ -650,7 +651,22 @@ public sealed class InputCapture : IDisposable
         EnterRemote(c);
     }
 
-    private void EnterRemote(Crossing c, bool phone = false)
+    /// <summary>The one pointer is on the other PC (its own mouse took it home): this PC's mouse goes on driving
+    /// it there, from where it is, instead of a second pointer left behind here.</summary>
+    public void EnterWherePeerCursorIs()
+    {
+        if (Remote || !(CanEnter?.Invoke() ?? false)) return;
+        EnterRemote(new Crossing(Dir.Left, Point.Empty), keepPeerCursor: true);
+    }
+
+    /// <summary>Set by the session while the other PC's cursor, having driven this PC, went home over the
+    /// edge: the pointer is over there, and this PC's own mouse should follow it (see LocalMouseWhilePointerAway).</summary>
+    public volatile bool PointerAway;
+
+    /// <summary>This PC's own mouse moved on purpose while PointerAway.</summary>
+    public event Action? LocalMouseWhilePointerAway;
+
+    private void EnterRemote(Crossing c, bool phone = false, bool keepPeerCursor = false)
     {
         lock (_modeGate)
         {
@@ -660,8 +676,9 @@ public sealed class InputCapture : IDisposable
             RaiseRemoteSignal();
             _keysDown.Clear();
             _buttonsDown.Clear();
-            Log.Info(phone ? $"entering the phone: {c.Dir} at {c.Target.X * 100 / 65535}% along its edge" : $"entering remote: {c.Dir} -> peer {c.Target}");
-            Emit(Frame.Enter(c));
+            Log.Info(phone ? $"entering the phone: {c.Dir} at {c.Target.X * 100 / 65535}% along its edge"
+                : keepPeerCursor ? "entering remote where its cursor is (this mouse takes over the one pointer)" : $"entering remote: {c.Dir} -> peer {c.Target}");
+            Emit(keepPeerCursor ? Frame.EnterWhereCursorIs(c) : Frame.Enter(c));
         }
         EnteredRemote?.Invoke();
     }

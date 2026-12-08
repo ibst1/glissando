@@ -492,9 +492,17 @@ public sealed class Session : IDisposable
         // The other PC's keyboard follows the mouse used last, but cannot see this PC's mouse at home: a touch of
         // its own touchpad while typing took its keys back for good, until this mouse visited it again (RS's
         // mouse, LU's keyboard, 2026-12-08). Tell it when this mouse is used here, at most once a second.
+        _capture.LocalMouseWhilePointerAway += () =>
+        {
+            PointerBackHere();
+            if (!Authenticated || Locked || LocalLocked || PeerLocked) return;
+            _capture.EnterWherePeerCursorIs();
+        };
         _capture.LocalMouseUsed += () =>
         {
             long now = Stopwatch.GetTimestamp();
+            // Not when the pointer is over there: this mouse is about to drive it there (OnePointer).
+            if (_capture.PointerAway) return;
             if (!Authenticated || !_s.KeyboardFollowsCursor || now - _ownMouseSentAt < Stopwatch.Frequency) return;
             _ownMouseSentAt = now;
             Send(Frame.OwnMouse());
@@ -649,6 +657,16 @@ public sealed class Session : IDisposable
         _capture.KeyboardFollowsCursor = _s.KeyboardFollowsCursor;
         _capture.ForwardKeys = _s.KeyboardFollowsCursor && Authenticated && !Locked && !LocalLocked && !PeerLocked && !_injector.Active
             && PeerMouseUsedLast();
+    }
+
+    private const string PointerAwayOwner = "pointer on the other PC";
+
+    /// <summary>The pointer is no longer (only) on the other PC: show this PC's own again.</summary>
+    private void PointerBackHere()
+    {
+        if (!_capture.PointerAway) return;
+        _capture.PointerAway = false;
+        CursorHider.Restore(PointerAwayOwner);
     }
 
     // When the other PC's mouse was last heard from: its cursor arriving, moving here, or leaving.
@@ -846,6 +864,7 @@ public sealed class Session : IDisposable
         _injector.StateChanged += () =>
         {
             _capture.BeingControlled = _injector.Active;
+            if (_injector.Active) PointerBackHere();
             if (_injector.Active) _capture.SuppressTakeBack(300); // ignore the cursor-placement settle
             // The other PC's mouse has come over: its cursor is the one shown here now, so a mirror's hiding of
             // it must end, or the user drives an invisible pointer (2026-10-05).
@@ -908,6 +927,14 @@ public sealed class Session : IDisposable
         _injector.LeavingWithDrag += h => Task.Run(() => CarryOut(h, endsHere: false));
         _injector.ReturnEdgeHit += back =>
         {
+            // The other PC's mouse took the pointer home: there is one pointer, and it is over there. Hide the
+            // one left here; this PC's own mouse, moved, drives that one (2026-12-08: RS's mouse went home from
+            // LU, a touch of LU's touchpad then moved a second pointer on LU and took the keyboard with it).
+            if (_s.OnePointer)
+            {
+                _capture.PointerAway = true;
+                CursorHider.Hide(PointerAwayOwner);
+            }
             Send(Frame.ReturnEdge(back));
             if (_s.SyncClipboard) SendClipboard();
         };
@@ -958,7 +985,7 @@ public sealed class Session : IDisposable
         // A fresh connection restarts the reliable stream on both sides.
         ResetReliable();
         // Without the link no mirror can drive the cursor here, so nothing may keep it hidden.
-        if (!up) CursorHider.Restore(CursorHider.Mirror);
+        if (!up) { CursorHider.Restore(CursorHider.Mirror); PointerBackHere(); }
         if (up)
         {
             var old = _crypto;

@@ -240,7 +240,7 @@ public sealed class InputInjector
             }
             switch (f.Type)
             {
-                case FrameType.Enter: if (f.ReadCrossing() is Crossing c) Enter(c); break;
+                case FrameType.Enter: if (f.ReadCrossing() is Crossing c) Enter(c, f.EnterKeepsCursor); break;
                 case FrameType.Leave: ReleaseAll(); SetActive(false); break;
                 case FrameType.MouseMove: Move(f.I16(0), f.I16(2)); break;
                 case FrameType.MouseButton: FlushPending(); Button(f.Payload[0], f.Payload[1] != 0); break;
@@ -266,11 +266,18 @@ public sealed class InputInjector
     /// <summary>Refresh the "peer is still controlling us" clock (Enter and each ControlAlive heartbeat).</summary>
     public void KeepAlive() => LastInputTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 
-    private void Enter(Crossing c)
+    private void Enter(Crossing c, bool keepCursor = false)
     {
         _pendX = _pendY = 0;
         LastInputTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         _screen = Layout.MyVirtualScreen();
+        if (keepCursor)
+        {
+            // The other PC's mouse takes over the pointer where this PC's own mouse left it: no jump.
+            _returnArmed = false;
+            SetActive(true);
+            return;
+        }
         // Land a few pixels inside the edge; crossing back needs a real push toward it, not jitter.
         var p = Layout.ClampIntoMonitor(c.Target, Layout.Add(c.Target, Layout.Unit(c.Dir), 6));
         // Absolute SendInput (not SetCursorPos) so this placement is flagged injected and does not trip the
