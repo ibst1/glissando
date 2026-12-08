@@ -48,6 +48,7 @@ public enum FrameType : byte
     MirrorCarry = 38,    // id(1) on(1): a window dragged over the edge: the viewer's window follows the pointer until on=0
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
+    OwnMouse = 41,       // empty: this PC's own mouse is in use here (at most once a second): the other PC's keyboard, following the cursor, types here again
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
     // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
@@ -169,6 +170,7 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
     }
 
     /// <summary>Same layout as Key, but applied by the receiver whether or not it is being controlled.</summary>
+    public static Frame OwnMouse() => new(FrameType.OwnMouse, []);
     public static Frame TypedKey(ushort vk, ushort scan, bool up, bool extended) => new(FrameType.TypedKey, Key(vk, scan, up, extended).Payload);
 
     public static Frame Enter(Crossing c) => CrossingFrame(FrameType.Enter, c);

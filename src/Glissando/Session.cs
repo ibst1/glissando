@@ -489,6 +489,16 @@ public sealed class Session : IDisposable
         // as does the first movement of this PC's own mouse while the keys are away (raised only then, not per move).
         StateChanged += UpdateKeyForwarding;
         _capture.LocalMouseWhileForwarding += () => { UpdateKeyForwarding(); StateChanged?.Invoke(); };
+        // The other PC's keyboard follows the mouse used last, but cannot see this PC's mouse at home: a touch of
+        // its own touchpad while typing took its keys back for good, until this mouse visited it again (RS's
+        // mouse, LU's keyboard, 2026-12-08). Tell it when this mouse is used here, at most once a second.
+        _capture.LocalMouseUsed += () =>
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (!Authenticated || !_s.KeyboardFollowsCursor || now - _ownMouseSentAt < Stopwatch.Frequency) return;
+            _ownMouseSentAt = now;
+            Send(Frame.OwnMouse());
+        };
 
         if (s.UdpMirror)
         {
@@ -643,6 +653,7 @@ public sealed class Session : IDisposable
 
     // When the other PC's mouse was last heard from: its cursor arriving, moving here, or leaving.
     private long _lastPeerMouseTicks;
+    private long _ownMouseSentAt;
 
     /// <summary>The keyboard follows the mouse used last. A mouse on this PC (2026-09-29: the user plugged one
     /// in and could no longer type on this PC) keeps the keys here from its first movement; the other PC's
@@ -1068,7 +1079,7 @@ public sealed class Session : IDisposable
     /// <summary>Acts on a received frame.</summary>
     private void HandleApp(Frame f)
     {
-        if (f.Type is FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.MouseMove or FrameType.MouseButton or FrameType.MouseWheel)
+        if (f.Type is FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.MouseMove or FrameType.MouseButton or FrameType.MouseWheel or FrameType.OwnMouse)
             _lastPeerMouseTicks = Stopwatch.GetTimestamp();
         switch (f.Type)
         {
@@ -1216,6 +1227,15 @@ public sealed class Session : IDisposable
                     long nowT = Stopwatch.GetTimestamp();
                     if (nowT - _lastDetachLog > Stopwatch.Frequency) { _lastDetachLog = nowT; Log.Info("got ControlAlive but our injector is inactive; sending Detached"); }
                     Send(new Frame(FrameType.Detached, []));
+                }
+                break;
+
+            case FrameType.OwnMouse:
+                // Its mouse is in use over there: the keys go there again (see PeerMouseUsedLast).
+                if (Authenticated && !_capture.ForwardKeys && _s.KeyboardFollowsCursor)
+                {
+                    UpdateKeyForwarding();
+                    if (_capture.ForwardKeys) StateChanged?.Invoke();
                 }
                 break;
 

@@ -103,6 +103,9 @@ public sealed class InputCapture : IDisposable
     /// <summary>This PC's own mouse moved while its keys were going to the other PC: time to bring them home.</summary>
     public event Action? LocalMouseWhileForwarding;
 
+    /// <summary>This PC's own mouse used on purpose here (not a stray touch), while its cursor is at home.</summary>
+    public event Action? LocalMouseUsed;
+
     private volatile bool _forwardKeys;
     private readonly HashSet<(ushort vk, ushort scan, bool ext)> _typedKeysDown = [];
 
@@ -319,6 +322,7 @@ public sealed class InputCapture : IDisposable
                 {
                     LastLocalMouseTicks = Stopwatch.GetTimestamp();
                     if (_forwardKeys) LocalMouseWhileForwarding?.Invoke();
+                    LocalMouseUsed?.Invoke();
                     if (BeingControlled && TakeBackArmed) LocalInputWhileControlled?.Invoke();
                 }
                 if (msg is Native.WM_LBUTTONDOWN or Native.WM_RBUTTONDOWN or Native.WM_MBUTTONDOWN or Native.WM_XBUTTONDOWN)
