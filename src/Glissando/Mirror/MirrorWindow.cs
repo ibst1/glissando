@@ -116,6 +116,15 @@ internal sealed class MirrorWindow : Form
             old?.Dispose();
 
             var wa = Screen.FromControl(this).WorkingArea;
+            // Maximized, or the source took the size this window asked for: that size is right; leave it. Fitting
+            // it to the screen minus a margin sent the source straight back from the maximized size it had just
+            // taken (Maximize, 2026-12-08 11:30: 1910x1022, then 1830x942 at once).
+            if (WindowState == FormWindowState.Maximized || new Size(srcW, srcH) == Inner.Size)
+            {
+                Invalidate();
+                if (!Visible) Show();
+                return;
+            }
             var fit = new Size(Math.Min(srcW, wa.Width - 80 - 2 * B), Math.Min(srcH, wa.Height - 80 - 2 * B));
             _sizingByCode = true;
             try { ClientSize = new Size(fit.Width + 2 * B, fit.Height + 2 * B); } finally { _sizingByCode = false; }
