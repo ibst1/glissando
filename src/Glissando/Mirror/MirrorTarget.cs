@@ -92,13 +92,15 @@ internal sealed class MirrorTarget
             // Within the screen the window is on: onto another screen with another scaling, Windows rescaled
             // the window (Edge on RS between the 150 % panel and a 100 % screen: wrong size and resolution).
             // The whole window in that screen when it fits, else just enough for the point.
-            var b = Screen.FromHandle(_hwnd).Bounds;
+            // The work area, not the whole screen: a point under the taskbar is on a screen, but a click there
+            // hits the taskbar, not the window (Google Calendar's Save button, 2026-12-08 13:05).
+            var b = Screen.FromHandle(_hwnd).WorkingArea;
             int w = r.Right - r.Left, h = r.Bottom - r.Top;
             int nx = w <= b.Width ? Math.Clamp(r.Left, b.Left, b.Right - w) : r.Left + Math.Clamp(p.X, b.Left + 1, b.Right - 2) - p.X;
             int ny = h <= b.Height ? Math.Clamp(r.Top, b.Top, b.Bottom - h) : r.Top + Math.Clamp(p.Y, b.Top + 1, b.Bottom - 2) - p.Y;
             int dx = nx - r.Left, dy = ny - r.Top;
             SetWindowPos(_hwnd, IntPtr.Zero, r.Left + dx, r.Top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            Log.Info($"mirror: source window slid by ({dx},{dy}) so the viewer's pointer lands on a screen");
+            Log.Info($"mirror: source window slid by ({dx},{dy}) so the viewer's pointer lands on a screen, clear of the taskbar");
             if (Corner() is Point c2) p = new Point(c2.X + x, c2.Y + y);
         }
         Native.MoveCursorAbsolute(p.X, p.Y);
@@ -117,7 +119,9 @@ internal sealed class MirrorTarget
         return GetWindowRect(_hwnd, out var r) ? new Point(r.Left, r.Top) : null;
     }
 
-    private static bool OnAScreen(Point p) => Screen.AllScreens.Any(s => s.Bounds.Contains(p));
+    /// <summary>Within a screen's work area: off every screen the cursor cannot go, and under the taskbar (or a
+    /// docked app bar) a click lands on that instead of the window.</summary>
+    private static bool OnAScreen(Point p) => Screen.AllScreens.Any(s => s.WorkingArea.Contains(p));
 
     /// <summary>The viewer resized the mirror's window: give the source window that size (the visible frame,
     /// which is what the mirror shows), keeping its position. A maximized window is restored first, without
