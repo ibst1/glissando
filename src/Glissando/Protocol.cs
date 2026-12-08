@@ -49,6 +49,7 @@ public enum FrameType : byte
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
     OwnMouse = 41,       // empty: this PC's own mouse is in use here (at most once a second): the other PC's keyboard, following the cursor, types here again
+    MirrorMaximize = 45, // id(1): source -> viewer: the mirrored window was maximized (its own button): maximize the viewer instead, on the viewer's screen
     MirrorIdentity = 43, // id(1) + UTF-8: the mirrored window's DalSegno identity ("rule:<alias>" or "<exe>|<class>"), for the viewer PC's DalSegno
     DalSegnoRules = 44,  // id(1) index(1) total(1) + a chunk of UTF-8: this PC's DalSegno rules, as DalSegno handed them over (opaque to Glissando)
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
@@ -404,6 +405,7 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
 
     public static Frame MirrorStop(byte id) => new(FrameType.MirrorStop, [id]);
     public static Frame MirrorDropped(byte id, bool home) => new(FrameType.MirrorDropped, [id, (byte)(home ? 1 : 0)]);
+    public static Frame MirrorMaximize(byte id) => new(FrameType.MirrorMaximize, [id]);
     public static Frame MirrorCarry(byte id, bool on) => new(FrameType.MirrorCarry, [id, (byte)(on ? 1 : 0)]);
 
     public static Frame MirrorResize(byte id, int w, int h)

@@ -40,7 +40,7 @@ internal sealed class MirrorTarget
             switch (f.Type)
             {
                 case FrameType.MirrorPointer:
-                    if (f.Payload.Length >= 5) Place(f.U16(1), f.U16(3), raise: false);
+                    if (f.Payload.Length >= 5) Place(f.U16(1), f.U16(3), raise: false, slide: false);
                     break;
                 case FrameType.MirrorMouse:
                     if (f.Payload.Length >= 9) Mouse(f.Payload[1], f.U16(2), f.U16(4), f.Payload[6], f.I16(7));
@@ -70,7 +70,7 @@ internal sealed class MirrorTarget
 
     /// <summary>Put the cursor on a source-window pixel (the capture is the window rectangle, so the offset is
     /// from its top-left corner); false if the window is gone.</summary>
-    private bool Place(int x, int y, bool raise)
+    private bool Place(int x, int y, bool raise, bool slide = true)
     {
         if (!IsWindow(_hwnd)) return false;
         if (raise) Raise();
@@ -81,14 +81,22 @@ internal sealed class MirrorTarget
         var at = Corner();
         if (at is not Point c) return false;
         var p = new Point(c.X + x, c.Y + y);
-        if (!OnAScreen(p) && GetWindowRect(_hwnd, out var r))
+        // Only for a click or a wheel turn: sliding at every hover move shifted the window dozens of times a
+        // second (2026-12-08 10:38), and a hover off the screen costs nothing.
+        if (slide && !OnAScreen(p) && GetWindowRect(_hwnd, out var r))
         {
             // The point is off every screen here: the window reaches past this PC's screens (partly off the edge,
             // or bigger than the screen for a viewer on a larger one). The cursor cannot go there -- Windows keeps
             // it on the screens -- so a click on Edge's Maximize landed on its Copilot button further left
             // (2026-12-08). Slide the window, hidden here anyway, so the point lies on a screen.
-            var b = Screen.FromPoint(p).Bounds;
-            int dx = Math.Clamp(p.X, b.Left + 1, b.Right - 2) - p.X, dy = Math.Clamp(p.Y, b.Top + 1, b.Bottom - 2) - p.Y;
+            // Within the screen the window is on: onto another screen with another scaling, Windows rescaled
+            // the window (Edge on RS between the 150 % panel and a 100 % screen: wrong size and resolution).
+            // The whole window in that screen when it fits, else just enough for the point.
+            var b = Screen.FromHandle(_hwnd).Bounds;
+            int w = r.Right - r.Left, h = r.Bottom - r.Top;
+            int nx = w <= b.Width ? Math.Clamp(r.Left, b.Left, b.Right - w) : r.Left + Math.Clamp(p.X, b.Left + 1, b.Right - 2) - p.X;
+            int ny = h <= b.Height ? Math.Clamp(r.Top, b.Top, b.Bottom - h) : r.Top + Math.Clamp(p.Y, b.Top + 1, b.Bottom - 2) - p.Y;
+            int dx = nx - r.Left, dy = ny - r.Top;
             SetWindowPos(_hwnd, IntPtr.Zero, r.Left + dx, r.Top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             Log.Info($"mirror: source window slid by ({dx},{dy}) so the viewer's pointer lands on a screen");
             if (Corner() is Point c2) p = new Point(c2.X + x, c2.Y + y);

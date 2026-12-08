@@ -245,6 +245,18 @@ internal sealed class MirrorWindow : Form
         menu.Show(screen);
     }
 
+    /// <summary>The source window was maximized: fill this screen instead, and give the source this size.</summary>
+    public void MaximizeForSource()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            var inner = Inner.Size;   // already full: the source still needs to come back to this size
+            if (inner.Width >= 50 && inner.Height >= 50) Input?.Invoke(Frame.MirrorResize(_id, inner.Width, inner.Height));
+            return;
+        }
+        ToggleMaximize();
+    }
+
     private void ToggleMaximize()
     {
         if (WindowState == FormWindowState.Maximized) { WindowState = FormWindowState.Normal; return; }
