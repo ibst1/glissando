@@ -78,17 +78,38 @@ internal sealed class MirrorTarget
         // a pointer wandering across nothing (2026-10-05): hide it too, as if it had moved over with the window.
         // It comes back when the window shows again (WindowHider) or this PC's own mouse moves (Session).
         if (WindowHider.IsHidden(_hwnd)) Host.CursorHider.Hide(Host.CursorHider.Mirror);
+        var at = Corner();
+        if (at is not Point c) return false;
+        var p = new Point(c.X + x, c.Y + y);
+        if (!OnAScreen(p) && GetWindowRect(_hwnd, out var r))
+        {
+            // The point is off every screen here: the window reaches past this PC's screens (partly off the edge,
+            // or bigger than the screen for a viewer on a larger one). The cursor cannot go there -- Windows keeps
+            // it on the screens -- so a click on Edge's Maximize landed on its Copilot button further left
+            // (2026-12-08). Slide the window, hidden here anyway, so the point lies on a screen.
+            var b = Screen.FromPoint(p).Bounds;
+            int dx = Math.Clamp(p.X, b.Left + 1, b.Right - 2) - p.X, dy = Math.Clamp(p.Y, b.Top + 1, b.Bottom - 2) - p.Y;
+            SetWindowPos(_hwnd, IntPtr.Zero, r.Left + dx, r.Top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            Log.Info($"mirror: source window slid by ({dx},{dy}) so the viewer's pointer lands on a screen");
+            if (Corner() is Point c2) p = new Point(c2.X + x, c2.Y + y);
+        }
+        Native.MoveCursorAbsolute(p.X, p.Y);
+        return true;
+    }
+
+    /// <summary>Screen point of the picture's top-left corner: the visible frame with GPU capture, else the
+    /// window rectangle.</summary>
+    private Point? Corner()
+    {
         if (UseVisibleBounds)
         {
             var vb = WindowCapture.VisibleBounds(_hwnd);
-            if (vb.IsEmpty) return false;
-            Native.MoveCursorAbsolute(vb.Left + x, vb.Top + y);
-            return true;
+            return vb.IsEmpty ? null : vb.Location;
         }
-        if (!GetWindowRect(_hwnd, out var r)) return false;
-        Native.MoveCursorAbsolute(r.Left + x, r.Top + y);
-        return true;
+        return GetWindowRect(_hwnd, out var r) ? new Point(r.Left, r.Top) : null;
     }
+
+    private static bool OnAScreen(Point p) => Screen.AllScreens.Any(s => s.Bounds.Contains(p));
 
     /// <summary>The viewer resized the mirror's window: give the source window that size (the visible frame,
     /// which is what the mirror shows), keeping its position. A maximized window is restored first, without
