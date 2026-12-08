@@ -1416,6 +1416,15 @@ public sealed class Session : IDisposable
                     _lastPeerMouseTicks = Stopwatch.GetTimestamp();
                     _capture.ReleasePeer();
                     UpdateKeyForwarding();
+                    // The one pointer stays over there, where its own mouse now drives it: this PC's mouse, picked
+                    // up again, goes on from that spot. Without this it came back over the edge and put the
+                    // pointer at the edge of that screen (2026-12-08 13:20: LU's touchpad, then reaching for
+                    // RS's mouse, made the pointer jump to the left edge of LU's screen).
+                    if (_s.OnePointer)
+                    {
+                        _capture.PointerAway = true;
+                        CursorHider.Hide(PointerAwayOwner);
+                    }
                 }
                 break;
 
