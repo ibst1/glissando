@@ -14,7 +14,8 @@ namespace Glissando;
 /// what to take. Glissando never reads or writes DalSegno's files.</item>
 /// </list>
 /// DALSEGNO_CMD (to DalSegno's hidden script window): 12 = the identity of window lParam, answered with a global
-/// atom holding it (0: none); 13 = send your rules to Glissando now.</summary>
+/// atom holding it (0: none); 13 = send your rules to Glissando now; 14 = move window lParam to the current
+/// virtual desktop, answered with 1 when it is there (Mirror.VirtualDesktop).</summary>
 internal static class DalSegnoLink
 {
     /// <summary>WM_COPYDATA dwData from DalSegno to Glissando: this PC's DalSegno rules for the other PC.</summary>
@@ -23,7 +24,7 @@ internal static class DalSegnoLink
     public const int RulesFromPeer = 0x44530002;
 
     public const string IdentityProp = "DalSegno.Identity";
-    private const int CmdIdentity = 12, CmdSendRules = 13;
+    private const int CmdIdentity = 12, CmdSendRules = 13, CmdToCurrentDesktop = 14;
     private const int WM_COPYDATA = 0x004A;
     private const uint SMTO_ABORTIFHUNG = 0x2;
 
@@ -59,6 +60,18 @@ internal static class DalSegnoLink
         var sb = new StringBuilder(256);
         int n = GlobalGetAtomNameW(atom, sb, sb.Capacity);
         return n > 0 ? sb.ToString(0, n) : "";
+    }
+
+    /// <summary>Ask this PC's DalSegno to move a window to the virtual desktop shown now (Windows lets no program
+    /// move another program's window between desktops; DalSegno's desktop DLL can). True when DalSegno answered
+    /// that the window is there; false when DalSegno is not running, is too old to know the command, or could
+    /// not. Waits up to half a second.</summary>
+    public static bool MoveToCurrentDesktop(IntPtr hwnd)
+    {
+        var ds = FindWindow();
+        if (ds == IntPtr.Zero || WM_DALSEGNO_CMD == 0) return false;
+        return SendMessageTimeoutW(ds, WM_DALSEGNO_CMD, (IntPtr)CmdToCurrentDesktop, hwnd, SMTO_ABORTIFHUNG, 500, out var r) != IntPtr.Zero
+            && (long)r == 1;
     }
 
     /// <summary>Put a mirrored window's identity on the mirror's window here, for this PC's DalSegno.</summary>
