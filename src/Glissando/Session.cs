@@ -121,6 +121,15 @@ public sealed class Session : IDisposable
     /// <summary>The other PC pings slowly because it is idle; allow it more silence before declaring it lost.</summary>
     public bool PeerPowerSaving { get; private set; }
 
+    /// <summary>Nobody has touched the other PC's own mouse or keyboard for a minute (Status bit 4). Lets a
+    /// pending update restart while the PCs are linked and one drives the other, which is nearly always.</summary>
+    public bool PeerAway { get; private set; }
+
+    /// <summary>Nobody has touched this PC's own mouse or keyboard for a minute; told to the peer.</summary>
+    public bool LocalAway => Native.IdleMs() >= AwayMs;
+    internal const uint AwayMs = 60_000;
+    private bool _awaySent;
+
     /// <summary>What the other PC last said about its own Bluetooth (kept after the link drops: that is when it
     /// matters, the PC that cannot link is the one to fix), and when.</summary>
     public Transport.BleHealth.Verdict PeerBluetooth { get; private set; }
@@ -802,7 +811,9 @@ public sealed class Session : IDisposable
     private void SendStatus()
     {
         // bits 2-3: this PC's Bluetooth verdict (BleHealth), so the other PC can say which PC needs the cure
-        byte flags = (byte)((LocalLocked ? 1 : 0) | (_powerSaving ? 2 : 0) | ((int)Transport.BleHealth.Current << 2));
+        // bit 4: nobody at this PC for a minute (older builds ignore it)
+        _awaySent = LocalAway;
+        byte flags = (byte)((LocalLocked ? 1 : 0) | (_powerSaving ? 2 : 0) | ((int)Transport.BleHealth.Current << 2) | (_awaySent ? 16 : 0));
         Send(new Frame(FrameType.Status, [flags]));
     }
 
@@ -1139,7 +1150,7 @@ public sealed class Session : IDisposable
         Log.Info(v ? $"peer authenticated: {PeerName}" : "peer lost");
         if (v) { _lastPong = Stopwatch.GetTimestamp(); _pingsSincePong = 0; } // the "does it hear us" clock starts now
         if (v) SendStatus(); // the reliable stream is reset on link change, not on re-auth over the same link
-        else { PeerLocked = false; PeerPowerSaving = false; }
+        else { PeerLocked = false; PeerPowerSaving = false; PeerAway = false; }
         // Listing printers can take seconds (network printers); the other PC's list stays known while unlinked.
         if (v) _ = Task.Run(SendPrinters);
         if (v) AuthenticatedNow?.Invoke();
@@ -1419,6 +1430,7 @@ public sealed class Session : IDisposable
                     bool wasLocked = PeerLocked;
                     PeerLocked = (f.Payload[0] & 1) != 0;
                     PeerPowerSaving = (f.Payload[0] & 2) != 0;
+                    PeerAway = (f.Payload[0] & 16) != 0;
                     var peerBt = (Transport.BleHealth.Verdict)((f.Payload[0] >> 2) & 3);
                     if (peerBt != PeerBluetooth) Log.Info($"{PeerName} says its Bluetooth: {Transport.BleHealth.Describe(peerBt)}");
                     PeerBluetooth = peerBt;
@@ -1867,6 +1879,7 @@ public sealed class Session : IDisposable
                     Log.Info(saving ? "idle: slowing keepalive" : "active again: normal keepalive");
                     if (Authenticated) SendStatus();
                 }
+                if (Authenticated && LocalAway != _awaySent) SendStatus();
                 int keepalive = saving ? _s.IdleKeepaliveMs : _s.KeepaliveMs;
                 int timeout = PeerPowerSaving ? Math.Max(_s.PeerTimeoutMs, _s.IdleKeepaliveMs * 2 + 2000) : _s.PeerTimeoutMs;
 
