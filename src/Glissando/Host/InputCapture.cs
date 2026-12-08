@@ -198,6 +198,27 @@ public sealed class InputCapture : IDisposable
     private Native.HookProc? _mouseProc, _keyProc;
     private IntPtr _mouseHook, _keyHook;
     private Thread? _hookThread;
+    private RawSink? _rawSink;
+
+    /// <summary>Message-only window on the hook thread that receives WM_INPUT (see Install).</summary>
+    private sealed class RawSink : NativeWindow
+    {
+        private readonly InputCapture _owner;
+        public RawSink(InputCapture owner)
+        {
+            _owner = owner;
+            CreateHandle(new CreateParams { Caption = "Glissando raw input", Parent = new IntPtr(-3) /* HWND_MESSAGE */ });
+        }
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_INPUT)
+            {
+                try { _owner.OnRawInput(m.LParam); }
+                catch (Exception ex) { Log.Warn("raw input: " + ex.Message); }
+            }
+            base.WndProc(ref m);
+        }
+    }
     private uint _hookThreadId;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -258,6 +279,11 @@ public sealed class InputCapture : IDisposable
                 if (_keyHook == IntPtr.Zero) throw new InvalidOperationException("WH_KEYBOARD_LL failed: " + Marshal.GetLastWin32Error());
             }
             catch (Exception ex) { failed = ex; ready.Set(); return; }
+            // Raw Input comes here too, to a message-only window of this thread: it carries the mouse moves
+            // forwarded to the other PC and the edge crossings, and on the UI thread they waited whenever that
+            // thread was busy (a mirror's GPU capture failing kept it 1.6 s, 2026-12-08 13:06 on RS).
+            try { _rawSink = new RawSink(this); }
+            catch (Exception ex) { _rawSink = null; Log.Warn("raw input window on the hook thread: " + ex.Message + "; using the UI window"); }
             ready.Set();
             // Low-level hooks are called through this thread's message loop; nothing else runs here.
             while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
@@ -270,10 +296,11 @@ public sealed class InputCapture : IDisposable
         ready.Wait();
         if (failed != null) throw failed;
 
-        var rid = new[] { new Native.RAWINPUTDEVICE { usUsagePage = 1, usUsage = 2, dwFlags = Native.RIDEV_INPUTSINK, hwndTarget = _rawInputWindow } };
+        IntPtr rawTarget = _rawSink?.Handle ?? _rawInputWindow;
+        var rid = new[] { new Native.RAWINPUTDEVICE { usUsagePage = 1, usUsage = 2, dwFlags = Native.RIDEV_INPUTSINK, hwndTarget = rawTarget } };
         if (!Native.RegisterRawInputDevices(rid, 1, (uint)Marshal.SizeOf<Native.RAWINPUTDEVICE>()))
             throw new InvalidOperationException("RegisterRawInputDevices failed: " + Marshal.GetLastWin32Error());
-        Log.Info($"input capture installed: {Layout.Mine.Length} monitors, peer origin {Layout.PeerOrigin}, virtual screen {_screen}");
+        Log.Info($"input capture installed: {Layout.Mine.Length} monitors, peer origin {Layout.PeerOrigin}, virtual screen {_screen}; raw input on the {(_rawSink != null ? "hook" : "UI")} thread");
     }
 
     public void ScreenChanged() => _screen = Layout.MyVirtualScreen();
