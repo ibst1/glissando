@@ -411,6 +411,11 @@ public sealed class InputCapture : IDisposable
         if (info.vkCode == Native.VK_LCONTROL && (info.flags & Native.LLKHF_INJECTED) == 0) _physLCtrl = !up;
         if ((info.flags & Native.LLKHF_INJECTED) == 0)
             lock (_physDown) { if (up) _physDown.Remove(info.vkCode); else _physDown[info.vkCode] = Stopwatch.GetTimestamp(); }
+        // PowerToys' Find My Mouse (Ctrl twice) reads the keyboard through Raw Input, which no hook can hold back,
+        // so with the pointer on the other PC it lit up here too, round a pointer that is not here (2026-12-08).
+        if (up && info.vkCode is Native.VK_LCONTROL or Native.VK_RCONTROL && (info.flags & Native.LLKHF_INJECTED) == 0
+            && (Remote || _forwardKeys || PointerAway))
+            Task.Run(StopFindMyMouseHere);
 
         if (!Remote)
         {
@@ -558,6 +563,20 @@ public sealed class InputCapture : IDisposable
     /// <summary>The keys typed here now go to the other PC (true) or type here again (false), by "keyboard
     /// follows the cursor".</summary>
     public event Action<bool>? KeysSwitched;
+
+    /// <summary>If PowerToys' Find My Mouse lit up here, end it: any key other than Ctrl stops it, so one unassigned
+    /// key (vkE8), injected here and kept here (our tag), does.</summary>
+    private static void StopFindMyMouseHere()
+    {
+        Thread.Sleep(60);
+        IntPtr w = FindWindowW("FindMyMouse", null);
+        if (w == IntPtr.Zero || !IsWindowVisible(w)) return;
+        Native.Send(Native.Keyboard(0xE8, 0, 0), Native.Keyboard(0xE8, 0, Native.KEYEVENTF_KEYUP));
+        Log.Info("Find My Mouse lit up here while the pointer is on the other PC; stopped it here");
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowW(string? cls, string? title);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
 
     /// <summary>True while any key of this PC's own keyboard is held.</summary>
     public bool AnyPhysicalKeyDown()
