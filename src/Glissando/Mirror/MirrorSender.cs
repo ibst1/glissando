@@ -147,6 +147,15 @@ internal sealed class MirrorSender
         if (gone) Gone?.Invoke(this);
     }
 
+    private static bool IsDeviceLost(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+            if (e.HResult is unchecked((int)0x887A0005) or unchecked((int)0x887A0007) or unchecked((int)0x887A0006)
+                || e.Message.Contains("DeviceRemoved") || e.Message.Contains("DeviceReset"))
+                return true;
+        return false;
+    }
+
     /// <summary>Runs until cancelled (false) or the source window is gone (true).</summary>
     private bool LoopCore(CancellationToken ct)
     {
@@ -314,7 +323,22 @@ internal sealed class MirrorSender
 
                 prev = cur; prevStride = stride; prevW = w; prevH = h;
             }
-            catch (Exception ex) { Log.Warn("mirror capture: " + ex.Message); }
+            catch (Exception ex)
+            {
+                Log.Warn("mirror capture: " + ex.Message);
+                // The graphics driver reset or the GPU went away (DXGI_ERROR_DEVICE_REMOVED/RESET, 2026-12-08 13:06
+                // on RS): that capture never delivers another frame, so the mirror froze and clicks into it seemed
+                // to do nothing. Start a fresh capture on a new device (or fall back to PrintWindow).
+                if (_gpu != null && IsDeviceLost(ex))
+                {
+                    _gpu.Dispose();
+                    _gpu = GpuCapture.TryCreate(_hwnd);
+                    _target.UseVisibleBounds = _gpu != null;
+                    prev = null;   // the next frame goes whole
+                    Log.Info(_gpu != null ? "mirror tx: graphics device lost; capturing again on a new one"
+                        : "mirror tx: graphics device lost; capturing via PrintWindow");
+                }
+            }
             finally { bmp?.Dispose(); }
 
             if (logClock.ElapsedMilliseconds >= 2000)
