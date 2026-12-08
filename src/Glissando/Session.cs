@@ -573,6 +573,8 @@ public sealed class Session : IDisposable
         _capture.KeysSwitched += toPeer => KeyboardSwitched(toPeer ? "keys to the other PC" : "keys back here", tellPeer: !toPeer);
         _capture.EnteredRemote += () => KeyboardSwitched("controlling the other PC", tellPeer: false);
         _capture.LeftRemote += () => KeyboardSwitched("control of the other PC ended", tellPeer: true);
+        _capture.ForwardedWinOnlyHeld = () => _injector.ForwardedWinOnlyHeld;
+        _capture.ForwardedWinUsed += _injector.MarkWinUsed;
         _capture.LocalMouseWhilePointerAway += () =>
         {
             PointerBackHere();

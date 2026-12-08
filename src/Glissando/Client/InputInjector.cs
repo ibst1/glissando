@@ -530,6 +530,13 @@ public sealed class InputInjector
         SendKey(vk, scan, up, ext);
     }
 
+    /// <summary>The other PC's keyboard holds Win alone here (keyboard follows the cursor): this PC's own mouse
+    /// can Win+drag with it (InputCapture), since PowerToys ignores the injected Win.</summary>
+    public bool ForwardedWinOnlyHeld { get { lock (_gate) return WinOnlyHeld(); } }
+
+    /// <summary>A Win+drag used the forwarded Win: its release must not open the Start menu.</summary>
+    public void MarkWinUsed() { lock (_gate) _winUsed = true; }
+
     /// <summary>Win held by the controller, and no Ctrl, Shift or Alt (those are other shortcuts).</summary>
     private bool WinOnlyHeld() =>
         _keysDown.Any(k => k.vk is Native.VK_LWIN or Native.VK_RWIN)
