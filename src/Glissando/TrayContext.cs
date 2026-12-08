@@ -304,7 +304,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             ToolTipIcon.Warning));
         _updater = new Updater(
             enabled: () => _settings.AutoUpdate,
-            busy: () => _session.Controlling || _session.Controlled || _session.Mirroring || _mirrorRx.Count > 0 || Control.MouseButtons != MouseButtons.None,
+            busy: UpdateWouldDisturb,
             restart: v =>
             {
                 _tray.ShowBalloonTip(3000, "Glissando", $"Updating to {v}: restarting.", ToolTipIcon.Info);
@@ -990,6 +990,23 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
     /// <param name="restart">Start the exe again once this one has let go: a newer build that Unisono has put in
     /// place (the running exe is replaced on its next start) then takes over, without a trip to the Start menu.</param>
+    /// <summary>Whether restarting into a downloaded update now would get in the way. It used to wait until
+    /// nothing at all was going on (not controlling, not controlled, no mirrors), which with one mouse driving
+    /// both PCs all day never happened: RS stayed on an old build for hours (2026-12-08). Now it also restarts
+    /// once nobody has touched either PC for a minute (two minutes with mirrors open, as they close), or while
+    /// this session is locked.</summary>
+    private bool UpdateWouldDisturb()
+    {
+        if (Control.MouseButtons != MouseButtons.None) return true;
+        if (_session.LocalLocked) return false;
+        bool mirrors = _session.Mirroring || _mirrorRx.Count > 0;
+        uint idle = Native.IdleMs();
+        bool peerQuiet = !_session.Authenticated || _session.PeerAway || _session.PeerLocked;
+        if (peerQuiet && idle >= (mirrors ? 2 * Session.AwayMs : Session.AwayMs)) return false;
+        bool inUse = _session.Controlling || _session.Controlled || mirrors;
+        return inUse || idle < 5_000;   // nothing linked up: still not mid-typing
+    }
+
     private void Exit(bool restart = false)
     {
         if (_exiting) return;
