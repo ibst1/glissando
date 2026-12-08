@@ -143,6 +143,7 @@ public sealed class InputCapture : IDisposable
                 {
                     RaiseRemoteSignal(); // Sostenuto's CapsLock probe would be swallowed and forwarded, as when remote
                     Log.Info("keyboard follows the cursor: keys now go to the other PC");
+                    ThreadPool.QueueUserWorkItem(_ => KeysSwitched?.Invoke(true));
                 }
                 else
                 {
@@ -150,6 +151,7 @@ public sealed class InputCapture : IDisposable
                     _typedKeysDown.Clear();
                     if (!Remote) ClearRemoteSignal();
                     Log.Info("keyboard follows the cursor: keys now type on this PC");
+                    ThreadPool.QueueUserWorkItem(_ => KeysSwitched?.Invoke(false));
                 }
             }
         }
@@ -544,6 +546,18 @@ public sealed class InputCapture : IDisposable
     // desktop of Win+L eats it) and no longer counts.
     private readonly Dictionary<uint, long> _physDown = [];
     private const int PhysHeldMs = 2000;
+
+    /// <summary>Whether this PC's own keyboard holds this key (by its sided virtual-key code).</summary>
+    public bool PhysicallyHeld(ushort vk)
+    {
+        long now = Stopwatch.GetTimestamp();
+        lock (_physDown)
+            return _physDown.TryGetValue(vk, out long t) && now - t < Stopwatch.Frequency * PhysHeldMs / 1000;
+    }
+
+    /// <summary>The keys typed here now go to the other PC (true) or type here again (false), by "keyboard
+    /// follows the cursor".</summary>
+    public event Action<bool>? KeysSwitched;
 
     /// <summary>True while any key of this PC's own keyboard is held.</summary>
     public bool AnyPhysicalKeyDown()

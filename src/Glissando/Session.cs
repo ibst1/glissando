@@ -537,6 +537,10 @@ public sealed class Session : IDisposable
         // The other PC's keyboard follows the mouse used last, but cannot see this PC's mouse at home: a touch of
         // its own touchpad while typing took its keys back for good, until this mouse visited it again (RS's
         // mouse, LU's keyboard, 2026-12-08). Tell it when this mouse is used here, at most once a second.
+        // Every modifier is let go when the keyboard switches PC (Sebastian, 2026-12-08), here and over there.
+        _capture.KeysSwitched += toPeer => KeyboardSwitched(toPeer ? "keys to the other PC" : "keys back here", tellPeer: !toPeer);
+        _capture.EnteredRemote += () => KeyboardSwitched("controlling the other PC", tellPeer: false);
+        _capture.LeftRemote += () => KeyboardSwitched("control of the other PC ended", tellPeer: true);
         _capture.LocalMouseWhilePointerAway += () =>
         {
             PointerBackHere();
@@ -743,6 +747,15 @@ public sealed class Session : IDisposable
         _capture.KeyboardFollowsCursor = _s.KeyboardFollowsCursor;
         _capture.ForwardKeys = _s.KeyboardFollowsCursor && Authenticated && !Locked && !LocalLocked && !PeerLocked && !_injector.Active
             && PeerMouseUsedLast();
+    }
+
+    /// <summary>The keyboard moved between the PCs: after a moment (a remapper lets go of what it made of a key
+    /// first), release here every modifier this keyboard does not hold; and when the keys stop going to the other
+    /// PC, have it do the same there.</summary>
+    private void KeyboardSwitched(string why, bool tellPeer)
+    {
+        if (tellPeer && Authenticated && !_capture.ToPhone) Send(new Frame(FrameType.KeyboardLeft, []));
+        Task.Delay(300).ContinueWith(_ => _injector.ReleaseModifiersOnSwitch(why, vk => _capture.PhysicallyHeld(vk)));
     }
 
     private const string PointerAwayOwner = "pointer on the other PC";
@@ -1384,6 +1397,13 @@ public sealed class Session : IDisposable
                 }
                 break;
 
+            case FrameType.KeyboardLeft:
+                // The other PC's keyboard went home: nothing it held here, nor anything a remapper here made of it,
+                // stays down.
+                if (Authenticated)
+                    Task.Delay(300).ContinueWith(_ => _injector.ReleaseModifiersOnSwitch("the other PC's keyboard went home", vk => _capture.PhysicallyHeld(vk)));
+                break;
+
             case FrameType.OwnMouse:
                 // Its mouse is in use over there: the keys go there again (see PeerMouseUsedLast).
                 if (Authenticated && !_capture.ForwardKeys && _s.KeyboardFollowsCursor)
@@ -1615,7 +1635,7 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorMaximize or FrameType.MirrorDropped or FrameType.FileCutDone
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorMaximize or FrameType.KeyboardLeft or FrameType.MirrorDropped or FrameType.FileCutDone
         or FrameType.PhonePlace or FrameType.PhoneCross;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>
