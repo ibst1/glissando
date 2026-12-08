@@ -174,6 +174,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add("Open log", null, (_, _) => OpenPath(Log.FilePath));
         menu.Items.Add("Copy diagnostics", null, (_, _) => CopyDiagnostics());
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Check for updates now", null, (_, _) => _updater?.CheckNow());
         _restartItem = new ToolStripMenuItem("Restart", null, (_, _) => RestartAll());
         menu.Items.Add(_restartItem);
         menu.Items.Add("Exit", null, (_, _) => Exit());
