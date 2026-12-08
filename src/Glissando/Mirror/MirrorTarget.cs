@@ -134,8 +134,18 @@ internal sealed class MirrorTarget
         bool frame = WindowCapture.ClassName(_hwnd) == "ApplicationFrameWindow";
         if (frame) SendMessageTimeout(_hwnd, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 500, out _);
         SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Windows caps a window at this PC's screens (WM_GETMINMAXINFO's max track size, asked during
+        // WM_WINDOWPOSCHANGING), so a viewer on a bigger screen on the other PC could not make the mirror bigger
+        // than this PC's screen (2026-12-08). Skipping that message lets the window take the size; most apps
+        // then lay out for it like any other size.
+        bool beyond = false;
+        if (GetWindowRect(_hwnd, out var got) && (got.Right - got.Left < nw || got.Bottom - got.Top < nh))
+        {
+            SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            beyond = true;
+        }
         if (frame) SendMessageTimeout(_hwnd, WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 500, out _);
-        Log.Info($"mirror: source window resized to {w}x{h} for the viewer{(frame ? " (app frame)" : "")}");
+        Log.Info($"mirror: source window resized to {w}x{h} for the viewer{(frame ? " (app frame)" : "")}{(beyond ? " (beyond this PC's screen size)" : "")}");
         // Say so in the log when the window would not keep the size, rather than leaving only a later begin.
         var hwnd = _hwnd;
         _ = Task.Delay(2000).ContinueWith(_ =>
@@ -285,7 +295,7 @@ internal sealed class MirrorTarget
     }
 
     private const int SW_RESTORE = 9, SW_SHOWNOACTIVATE = 4;
-    private const uint SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+    private const uint SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_NOSENDCHANGING = 0x400;
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
