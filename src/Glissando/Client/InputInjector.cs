@@ -314,7 +314,15 @@ public sealed class InputInjector
             return;
         }
         _pendX = _pendY = 0;   // the rest of this movement belongs to the other PC now
-        if (_buttonsDown.Contains(1) && Mirror.WindowCapture.DraggedWindow() is var dragged && dragged != IntPtr.Zero)
+        if (_winDrag.Active)
+        {
+            // Win+drag here (WinDrag) carried over the edge: that window goes along, like a title-bar drag.
+            var h = _winDrag.Window;
+            _winDrag.End();
+            _winUsed = false;
+            LeavingWithDrag?.Invoke(h);
+        }
+        else if (_buttonsDown.Contains(1) && Mirror.WindowCapture.DraggedWindow() is var dragged && dragged != IntPtr.Zero)
             LeavingWithDrag?.Invoke(dragged);
         ReleaseAll();
         _returnArmed = false;

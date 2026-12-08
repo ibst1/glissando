@@ -65,6 +65,21 @@ internal static class WindowCapture
         var root = GetAncestor(info.hwndMoveSize, GA_ROOT);
         return root != IntPtr.Zero ? root : info.hwndMoveSize;
     }
+    /// <summary>The top-level window under the pointer while Win and the left button are held: a Win+drag
+    /// (PowerToys' Grab and Move, or Glissando's own on a controlled PC) moves the window with SetWindowPos, not
+    /// through Windows' move loop, so DraggedWindow does not see it. Zero over the desktop or the taskbar.</summary>
+    public static IntPtr WinDraggedWindow()
+    {
+        if (!Native.IsDown(Native.VK_LBUTTON) || !(Native.IsDown(Native.VK_LWIN) || Native.IsDown(Native.VK_RWIN))) return IntPtr.Zero;
+        if (!Native.GetCursorPos(out var p)) return IntPtr.Zero;
+        var h = GetAncestor(WindowFromPoint(new WPOINT { X = p.X, Y = p.Y }), GA_ROOT);
+        if (h == IntPtr.Zero || !IsWindowVisible(h)) return IntPtr.Zero;
+        return ClassName(h) is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" ? IntPtr.Zero : h;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct WPOINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(WPOINT p);
+
     public static string ClassName(IntPtr hwnd)
     {
         var sb = new StringBuilder(128);

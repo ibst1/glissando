@@ -794,7 +794,9 @@ public sealed class Session : IDisposable
             // Off this thread: reading the clipboard waits for the UI thread, and this may be the input-hook thread.
             if (_s.SyncClipboard) Task.Run(SendClipboard);
             // Crossed while dragging a window by its title bar: the window goes along, as a mirror.
+            // Win+drag (PowerToys) moves the window without Windows' move loop: the window under the pointer.
             var dragged = Mirror.WindowCapture.DraggedWindow();
+            if (dragged == IntPtr.Zero) dragged = Mirror.WindowCapture.WinDraggedWindow();
             if (dragged != IntPtr.Zero) Task.Run(() => CarryOut(dragged, endsHere: true));
         };
         _capture.HeldButtonReleasedWhileRemote += b =>

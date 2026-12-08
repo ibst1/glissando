@@ -14,6 +14,7 @@ internal sealed class WinDrag
     private RECT _start;      // window at the press
 
     public bool Active => _hwnd != IntPtr.Zero;
+    public IntPtr Window => _hwnd;
 
     /// <summary>The left button went down with Win held: grab the top-level window under the pointer. False
     /// (nothing grabbed: the click goes through as usual) over the desktop, the taskbar or our own windows.</summary>
