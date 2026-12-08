@@ -216,6 +216,9 @@ public sealed class PhoneLink : IDisposable
             case FrameType.Bye:
                 _dropped.TrySetResult();
                 break;
+            case FrameType.PhoneMirrorState:
+                if (Authenticated) _hub.OnMirrorState(this, f.Payload);
+                break;
         }
     }
 
@@ -258,6 +261,12 @@ public sealed class PhoneLink : IDisposable
         name.CopyTo(p, 17);
         Send(new Frame(FrameType.PhoneHello, p));
     }
+
+    /// <summary>A frame about the phone's screen (PhoneMirror), over Bluetooth.</summary>
+    public void SendMirror(Frame f) => Send(f);
+
+    /// <summary>This link's key on channel 3, for the phone's screen over TCP.</summary>
+    public Crypto MirrorCrypto() => _crypto.Channel(3);
 
     /// <summary>Twice a second, from the hub.</summary>
     public void Tick(bool driven)

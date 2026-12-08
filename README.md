@@ -155,6 +155,22 @@ phone's edge facing the PC, or press Ctrl+Alt+Esc, to come back.
 The phone talks to that PC only, over its own BLE service, sealed with the passphrase like the PC-to-PC link.
 Either PC's mouse reaches it: driving the other PC, push on over the phone's edge there, and the other PC relays mouse and keys to the phone until its pointer comes back.
 
+### The phone's screen on the PC
+
+Tray menu, *Show the screen of* the phone (or *Visa skärmen på datorn* in the phone app): Android asks on the phone
+whether to share the whole screen or one app (Android 14+), and after *Start* the phone's screen appears in a window
+on the PC. Click to tap, hold for a long press, drag to swipe; right-click or Esc is Back, middle-click is Home, the
+wheel scrolls under the pointer, and typing goes into the phone's focused field. Android asks every time; no app
+can skip that. Apps that forbid screenshots (BankID, banks, some video apps) show black.
+
+The picture is the phone's hardware H.264 encoder at the window's size, decoded by Windows' own decoder (Media
+Foundation), so it runs at up to 60 frames a second. It does not fit through Bluetooth, so it needs a network
+between the two: by default the PC starts a Wi-Fi Direct network of its own (Windows' legacy group owner, no
+administrator needed) and the phone joins it beside its usual Wi-Fi; Android asks once. That works where the PC and
+the phone share no network, and no office network sees it. A home network (Private) or a cable works too. Work and
+public networks are never used. Bluetooth only carries the request and where to connect; the picture and the input
+go over TCP (the phone listens, so the PC's firewall is not involved), sealed with the passphrase.
+
 ## Mirroring a window
 
 Sometimes you do not want to move over to the other PC, only to see and use one

@@ -233,6 +233,38 @@ internal sealed class UdpPixelLink : IDisposable
             || d.Contains("WireGuard", StringComparison.OrdinalIgnoreCase) || d.Contains("Npcap", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Windows' own Wi-Fi Direct card: the group Glissando starts for the phone (Phone/WiFiDirectGroup.cs).</summary>
+    public static bool IsWiFiDirect(NetworkInterface nic) =>
+        (nic.Description + " " + nic.Name).Contains("Wi-Fi Direct", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>How this PC would reach <paramref name="a"/>, if it may at all: over a Wi-Fi Direct link, a direct
+    /// cable, or a home network ("Wi-Fi Direct", "cable", "home network"); null when the address is only on a work
+    /// or public network, or on none here. The phone's screen connects only where this says yes, like the UDP path.</summary>
+    public static string? Reach(IPAddress a)
+    {
+        if (a.AddressFamily != AddressFamily.InterNetwork) return null;
+        _profiles = ReadProfiles();
+        uint v = ToUInt(a);
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork || ua.IPv4Mask == null) continue;
+                    uint mask = ToUInt(ua.IPv4Mask);
+                    if (mask == 0 || (v & mask) != (ToUInt(ua.Address) & mask)) continue;
+                    if (IsWiFiDirect(nic)) return "Wi-Fi Direct";
+                    if (IsDirectNic(nic)) return "cable";
+                    if (!IsVirtual(nic) && !NotUsed(nic)) return "home network";
+                }
+            }
+        }
+        catch (Exception ex) { Log.Warn("reach: " + ex.Message); }
+        return null;
+    }
+
     private static bool IsWired(NetworkInterface nic) => nic.NetworkInterfaceType is NetworkInterfaceType.Ethernet
         or NetworkInterfaceType.Ethernet3Megabit or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.FastEthernetFx
         or NetworkInterfaceType.GigabitEthernet;

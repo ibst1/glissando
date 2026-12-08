@@ -40,6 +40,21 @@ class MainActivity : Activity() {
         status = label(Status.text)
         steps = label("")
 
+        label("Skärmen på datorn", true)
+        label("Visa mobilens skärm, eller en enda app, i ett fönster på datorn och styr den därifrån. Android frågar varje gång " +
+            "vad som får delas. Datorn och mobilen måste nå varandra över Wi-Fi Direct eller ett hemnät.")
+        col.addView(Button(this).apply {
+            text = "Visa skärmen på datorn"
+            setOnClickListener {
+                if (MirrorService.instance != null) { android.widget.Toast.makeText(this@MainActivity, "Skärmen delas redan.", android.widget.Toast.LENGTH_SHORT).show(); return@setOnClickListener }
+                startActivity(Intent(this@MainActivity, MirrorActivity::class.java))
+            }
+        })
+        col.addView(Button(this).apply {
+            text = "Sluta visa skärmen"
+            setOnClickListener { MirrorService.stop(this@MainActivity) }
+        })
+
         label("Lösenfras", true)
         label("Samma lösenfras som Glissando på datorn (Inställningar på datorn).")
         val pass = EditText(this).apply {

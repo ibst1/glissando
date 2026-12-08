@@ -35,6 +35,13 @@ public sealed class SatelliteHub : IDisposable
     public static SatelliteHub? Current { get; private set; }
 
     public event Action? StateChanged;
+    /// <summary>A satellite's PhoneMirrorState (sharing its screen or not, and where), on its Bluetooth thread.</summary>
+    public event Action<PhoneLink, byte[]>? MirrorStateReceived;
+
+    internal void OnMirrorState(PhoneLink link, byte[] state) => MirrorStateReceived?.Invoke(link, state);
+
+    /// <summary>The satellites linked now that are one of this PC's entries.</summary>
+    public PhoneLink[] Linked() { lock (_gate) return _links.Values.Where(l => l.Authenticated && l.Entry != null).ToArray(); }
     public string Status { get; private set; } = "off";
 
     public SatelliteHub(Settings s, InputCapture capture, Client.InputInjector injector)

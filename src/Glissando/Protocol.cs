@@ -61,6 +61,18 @@ public enum FrameType : byte
     PhoneEnter = 61,     // along(u16, 0..65535 along the phone's edge) dir(1): this PC's cursor went over to the phone
     PhoneReturn = 62,    // along(u16) dir(1): the phone's pointer went back over its edge toward this PC
     PhoneKey = 63,        // vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) + the typed text (UTF-8)
+    // The phone's screen in a window here (Phone/PhoneScreen.cs). Asked for and found over Bluetooth; the picture and
+    // the window's input go over TCP (Wi-Fi Direct or a home network), sealed with the link's key on channel 3.
+    PhoneMirror = 64,      // PC->phone (BLE): op(1: 1 start, 0 stop) [start: maxW(u16) maxH(u16) n(1) Wi-Fi Direct name, n(1) its password]
+    PhoneMirrorState = 65, // phone->PC (BLE): state(1: 0 off, 1 ready, 2 declined, 3 failed) [ready: port(u16) token(16) n(1) ipv4(4)*n]
+    MirrorHello = 66,      // PC->phone (TCP): token(16) nonce(16) maxW(u16) maxH(u16)
+    MirrorHelloAck = 67,   // phone->PC (TCP): nonce(16)
+    MirrorVideo = 68,      // phone->PC (TCP): flags(1: bit0 key frame) w(u16) h(u16) + H.264 Annex B
+    MirrorTouch = 69,      // PC->phone (TCP): action(1: 0 down, 1 move, 2 up) x(u16) y(u16), 0..65535 over the picture
+    MirrorScroll = 70,     // PC->phone (TCP): x(u16) y(u16) vertical(i16) horizontal(i16), 120 per wheel notch
+    MirrorButton = 71,     // PC->phone (TCP): 1 back, 2 home, 3 recent apps
+    MirrorSize = 72,       // PC->phone (TCP): maxW(u16) maxH(u16): this window's size; the phone re-encodes to fit
+    MirrorKeyframe = 73,   // PC->phone (TCP): empty: send a key frame now
 }
 
 public readonly record struct Frame(FrameType Type, byte[] Payload)
@@ -700,9 +712,19 @@ public sealed class LinkCrypto
     }
 
     public void StartSession(ReadOnlySpan<byte> centralNonce, ReadOnlySpan<byte> peripheralNonce)
-        => _session = new Crypto(SessionKey(_key, centralNonce, peripheralNonce), _central, _channel);
+    {
+        var k = SessionKey(_key, centralNonce, peripheralNonce);
+        _sessionKey = k;
+        _session = new Crypto(k, _central, _channel);
+    }
 
-    public void EndSession() => _session = null;
+    public void EndSession() { _session = null; _sessionKey = null; }
+
+    private volatile byte[]? _sessionKey;
+
+    /// <summary>The link's key (the session's once there is one) on another channel, with counters of its own: the
+    /// phone's screen over TCP (Phone/PhoneScreen.cs) uses channel 3.</summary>
+    public Crypto Channel(byte channel) => new(_sessionKey ?? _key, _central, channel);
 
     public static bool IsHandshake(FrameType t) => t is FrameType.PhoneHello or FrameType.HelloAck or FrameType.Ping or FrameType.Pong;
 

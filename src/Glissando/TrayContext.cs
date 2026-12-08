@@ -80,6 +80,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly ToolStripMenuItem _mirrorListItem;
     private readonly ToolStripMenuItem _printItem;
     private Phone.SatelliteHub? _phone;
+    private readonly List<ToolStripItem> _phoneScreenItems = [];
     private readonly Printing.PrintFolder _printFolder;
     private readonly System.Threading.Timer _outboxWatch;
     private int _filesSent;
@@ -154,7 +155,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _bluetoothItem = new ToolStripMenuItem { Visible = false, ForeColor = Color.FromArgb(198, 40, 40), Font = new Font(SystemFonts.MenuFont ?? SystemFonts.DefaultFont, FontStyle.Bold) };
         _bluetoothItem.Click += (_, _) => ShowBluetoothBalloon(_session.BluetoothProblem);
         var menu = _menu = new ContextMenuStrip();
-        menu.Opening += (_, _) => { RebuildMirrorStopItems(); RebuildPrintMenu(); RebuildNetworkItems(); };
+        menu.Opening += (_, _) => { RebuildMirrorStopItems(); RebuildPrintMenu(); RebuildNetworkItems(); RebuildPhoneScreenItems(); };
         menu.Items.Add(new ToolStripMenuItem($"Glissando {Program.VersionLong}") { Enabled = false });
         menu.Items.Add(_status);
         menu.Items.Add(_bluetoothItem);
@@ -914,8 +915,36 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _screenServer.Start();
     }
 
+    /// <summary>"Show the screen of ..." for each linked satellite (a phone shares it; see Phone/PhoneScreen.cs), after
+    /// the mirror items; "Close ..." while one is shown.</summary>
+    private void RebuildPhoneScreenItems()
+    {
+        foreach (var old in _phoneScreenItems) { _menu.Items.Remove(old); old.Dispose(); }
+        _phoneScreenItems.Clear();
+        var hub = _phone;
+        int at = _menu.Items.IndexOf(_mirrorListItem) + 1;
+        if (Phone.PhoneScreen.Current != null)
+        {
+            var close = new ToolStripMenuItem("Close the phone's screen");
+            close.Click += (_, _) => Phone.PhoneScreen.Current?.Dispose();
+            _phoneScreenItems.Add(close);
+        }
+        else if (hub != null)
+        {
+            foreach (var link in hub.Linked())
+            {
+                var l = link;
+                var item = new ToolStripMenuItem($"Show the screen of {l.Label}");
+                item.Click += (_, _) => { if (_phone is { } h) Phone.PhoneScreen.Open(_settings, h, l); };
+                _phoneScreenItems.Add(item);
+            }
+        }
+        foreach (var item in _phoneScreenItems) _menu.Items.Insert(at++, item);
+    }
+
     private void StartPhone()
     {
+        Phone.PhoneScreen.Current?.Dispose();
         _phone?.Dispose();
         _phone = null;
         _capture.CanEnterPhone = null;
@@ -936,6 +965,12 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             if (now == sent) return;
             sent = now;
             _session.SendPhonePlace();
+        };
+        // A phone started sharing its screen from its own button: open the window for it.
+        phone.MirrorStateReceived += (link, state) =>
+        {
+            if (state.Length > 0 && state[0] == 1 && Phone.PhoneScreen.Current == null && link.Entry != null)
+                _window.BeginInvoke(() => Phone.PhoneScreen.OnUnaskedReady(_settings, phone, link, state));
         };
         phone.Start();
     }
@@ -974,6 +1009,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             InstanceSignals.Dispose();
             CloseAllMirrorReceivers();
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            Phone.PhoneScreen.Current?.Dispose();
             _phone?.Dispose();
             _screenServer?.Dispose();
             _session.Dispose();

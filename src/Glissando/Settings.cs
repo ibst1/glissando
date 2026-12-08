@@ -149,6 +149,10 @@ public sealed class Settings
     /// each at an edge of one of its screens (Phone/SatelliteHub.cs). Added and placed on the Screens tab.</summary>
     public List<SatelliteScreen> Satellites { get; set; } = [];
 
+    /// <summary>Show a phone's screen over a Wi-Fi Direct network this PC starts for it (Phone/WiFiDirectGroup.cs),
+    /// so it works where the PC and the phone share no network (at work). Off: only a home network or a cable.</summary>
+    public bool PhoneWiFiDirect { get; set; } = true;
+
     /// <summary>Before several satellites: one phone. Read from old settings files and moved into Satellites.</summary>
     public bool PhoneEnabled { get; set; }
     public Dir PhoneEdge { get; set; } = Dir.Right;
