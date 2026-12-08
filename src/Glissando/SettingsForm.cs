@@ -107,7 +107,7 @@ internal sealed class PlacementCanvas : Control
         var layout = Current;
         var union = Rectangle.Union(layout.MyWorldBounds, layout.PeerBounds);
         if (union.IsEmpty) union = new Rectangle(0, 0, 1920, 1080);
-        foreach (var (_, phoneBox) in PhoneBoxes(layout.MineInWorld())) union = Rectangle.Union(union, phoneBox);
+        foreach (var (_, phoneBox) in PhoneBoxes(layout.MineInWorld(), layout.PeerInMine())) union = Rectangle.Union(union, phoneBox);
         float legend = Compact ? 4 : 20, hint = Compact ? 4 : 18;
         // A little air only: 18% on every side left the screens three quarters of the width. Dragging needs no room
         // beyond them, since the view is frozen and the mouse captured while it lasts.
@@ -161,11 +161,23 @@ internal sealed class PlacementCanvas : Control
     /// another of my screens continues past is not free, nor one the other PC's screens (<paramref name="taken"/>)
     /// stand against; only if every edge is taken that way may the phone share one with the other PC.</summary>
     internal static (Dir Edge, int Number)? NearestFreeEdge(MonitorRect[] mine, Point p, MonitorRect[]? taken = null)
-        => Nearest(mine, p, taken ?? []) ?? Nearest(mine, p, []);
+        => Nearest(mine, p, taken ?? []) is { } n ? (n.Edge, n.Number) : Nearest(mine, p, []) is { } any ? (any.Edge, any.Number) : null;
 
-    private static (Dir Edge, int Number)? Nearest(MonitorRect[] mine, Point p, MonitorRect[] taken)
+    /// <summary>Where a phone or Pi dropped at a point goes: the nearest free edge of this PC's screens or of the other
+    /// PC's (an edge where the two PCs meet is neither's).</summary>
+    internal static (Dir Edge, int Number, bool OnPeer)? NearestPhonePlace(MonitorRect[] mine, MonitorRect[] peer, Point p)
     {
-        (Dir, int)? best = null;
+        var known = peer.Where(m => m.Number != 0).ToArray();   // "size unknown" stands in for a PC not heard from
+        var a = Nearest(mine, p, peer);
+        var b = known.Length > 0 ? Nearest(known, p, mine) : null;
+        if (a is { } x && (b is not { } y0 || x.Distance <= y0.Distance)) return (x.Edge, x.Number, false);
+        if (b is { } y) return (y.Edge, y.Number, true);
+        return NearestFreeEdge(mine, p) is { } f ? (f.Edge, f.Number, false) : null;
+    }
+
+    private static (Dir Edge, int Number, double Distance)? Nearest(MonitorRect[] mine, Point p, MonitorRect[] taken)
+    {
+        (Dir, int, double)? best = null;
         double bestD = double.MaxValue;
         foreach (var m in mine)
         {
@@ -182,7 +194,7 @@ internal sealed class PlacementCanvas : Control
                 if (mine.Any(o => o.Bounds.Contains(mid))) continue;
                 if (taken.Any(o => o.Bounds.Contains(mid))) continue;
                 double dist = Math.Sqrt(Math.Pow(p.X - mid.X, 2) + Math.Pow(p.Y - mid.Y, 2));
-                if (dist < bestD) { bestD = dist; best = (d, m.Number); }
+                if (dist < bestD) { bestD = dist; best = (d, m.Number, dist); }
             }
         }
         return best;
@@ -230,20 +242,31 @@ internal sealed class PlacementCanvas : Control
     /// <summary>Each satellite's part of the edge it shares with others at the same edge of the same screen.</summary>
     internal static (int Segment, int Segments) SegmentOf(IReadOnlyList<SatelliteScreen> all, SatelliteScreen e)
     {
-        var same = all.Where(o => o.Edge == e.Edge && o.Monitor == e.Monitor).ToList();
+        var same = all.Where(o => o.Edge == e.Edge && o.Monitor == e.Monitor && o.OnPeer == e.OnPeer).ToList();
         return (Math.Max(0, same.IndexOf(e)), Math.Max(1, same.Count));
     }
 
+    /// <summary>The screen (world pixels) a satellite lies at: one of mine, or one of the other PC's.</summary>
+    private static Rectangle? Anchor(SatelliteScreen e, MonitorRect[] mine, MonitorRect[] peer)
+    {
+        if (e.OnPeer)
+        {
+            int j = Array.FindIndex(peer, m => m.Number == e.Monitor);
+            return j >= 0 ? peer[j].Bounds : null;
+        }
+        int i = PhoneScreen(mine, e.Edge, e.Monitor);
+        return i >= 0 ? mine[i].Bounds : null;
+    }
+
     /// <summary>The satellites' boxes in world pixels as drawn now (one dragged where the mouse is).</summary>
-    private List<(SatelliteScreen Entry, Rectangle Box)> PhoneBoxes(MonitorRect[] mineDrawn)
+    private List<(SatelliteScreen Entry, Rectangle Box)> PhoneBoxes(MonitorRect[] mineDrawn, MonitorRect[] peerDrawn)
     {
         var boxes = new List<(SatelliteScreen, Rectangle)>();
         foreach (var e in Satellites)
         {
-            int i = PhoneScreen(mineDrawn, e.Edge, e.Monitor);
-            if (i < 0) continue;
+            if (Anchor(e, mineDrawn, peerDrawn) is not { } anchor) continue;
             var (seg, segs) = SegmentOf(Satellites, e);
-            var box = PhoneBox(mineDrawn[i].Bounds, e.Edge, seg, segs);
+            var box = PhoneBox(anchor, e.Edge, seg, segs);
             if (_drag == DragKind.Phone && e == _phoneDragged)
                 box.Location = new Point(_phoneDragCenter.X - box.Width / 2, _phoneDragCenter.Y - box.Height / 2);
             boxes.Add((e, box));
@@ -306,7 +329,7 @@ internal sealed class PlacementCanvas : Control
                 else g.DrawLine(reachable, a, f, b, f);
             }
 
-        foreach (var (entry, pw) in PhoneBoxes(mineDrawn))
+        foreach (var (entry, pw) in PhoneBoxes(mineDrawn, layout.PeerInMine()))
         {
             var (phoneLinked, liveName) = SatelliteState?.Invoke(entry) ?? (false, "");
             string phoneName = liveName != "" ? liveName : entry.Name != "" ? entry.Name : entry.Id == "" ? "Phone or Pi\n(not found yet)" : "Satellite";
@@ -324,9 +347,9 @@ internal sealed class PlacementCanvas : Control
             if (box.Width > 24 && box.Height > 30)
                 g.DrawString(phoneLinked || entry.Id == "" ? phoneName : phoneName + "\nnot connected", small, white, box, fmt);
             // The edge (or its part) the pointer crosses to it, in green like the others.
-            if (!(_drag == DragKind.Phone && entry == _phoneDragged) && PhoneScreen(mineDrawn, entry.Edge, entry.Monitor) is int si && si >= 0)
+            if (!(_drag == DragKind.Phone && entry == _phoneDragged) && Anchor(entry, mineDrawn, layout.PeerInMine()) is { } anchor)
             {
-                var r = ToCanvas(mineDrawn[si].Bounds, scale, origin);
+                var r = ToCanvas(anchor, scale, origin);
                 var (seg, segs) = SegmentOf(Satellites, entry);
                 float y0 = r.Y + r.Height * seg / segs, y1 = r.Y + r.Height * (seg + 1) / segs;
                 float x0 = r.X + r.Width * seg / segs, x1 = r.X + r.Width * (seg + 1) / segs;
@@ -422,7 +445,7 @@ internal sealed class PlacementCanvas : Control
         int mineHit = Array.FindIndex(mineWorld, m => m.Bounds.Contains(w));
         _dragView = (scale, origin);
         Capture = true;
-        if (PhoneBoxes(mineWorld).FirstOrDefault(b => b.Box.Contains(w)) is { Entry: not null } hit)
+        if (PhoneBoxes(mineWorld, peerWorld).FirstOrDefault(b => b.Box.Contains(w)) is { Entry: not null } hit)
         {
             if (one)
             {
@@ -505,22 +528,23 @@ internal sealed class PlacementCanvas : Control
         base.OnMouseUp(e);
         if (_drag == DragKind.Phone)
         {
-            if (_phoneDragged is { } moved && NearestFreeEdge(Current.MineInWorld(), _phoneDragCenter, Current.PeerInMine()) is { } place)
+            if (_phoneDragged is { } moved && NearestPhonePlace(Current.MineInWorld(), Current.PeerInMine(), _phoneDragCenter) is { } place)
             {
                 // Dropped at an edge others already share: it goes among them by where it was dropped along it.
                 Satellites.Remove(moved);
                 moved.Edge = place.Edge;
                 moved.Monitor = place.Number;
+                moved.OnPeer = place.OnPeer;
                 int at = Satellites.Count;
                 var mine = Current.MineInWorld();
+                var peer = Current.PeerInMine();
                 for (int k = 0; k < Satellites.Count; k++)
                 {
                     var o = Satellites[k];
-                    if (o.Edge != moved.Edge || o.Monitor != moved.Monitor) continue;
-                    int si = PhoneScreen(mine, o.Edge, o.Monitor);
-                    if (si < 0) continue;
+                    if (o.Edge != moved.Edge || o.Monitor != moved.Monitor || o.OnPeer != moved.OnPeer) continue;
+                    if (Anchor(o, mine, peer) is not { } oa) continue;
                     var (seg, segs) = SegmentOf(Satellites, o);
-                    var ob = PhoneBox(mine[si].Bounds, o.Edge, seg, segs);
+                    var ob = PhoneBox(oa, o.Edge, seg, segs);
                     bool before = o.Edge is Dir.Left or Dir.Right ? _phoneDragCenter.Y < ob.Y + ob.Height / 2 : _phoneDragCenter.X < ob.X + ob.Width / 2;
                     if (before) { at = k; break; }
                 }
@@ -890,7 +914,7 @@ internal sealed class SettingsForm : Form
         layout.Controls.Add(Note("Left button: drag all the blue screens (the other PC) or all the dark ones (this PC) together. "
             + "Right button: drag one screen - one of the other PC's on its own, or one of this PC's, which rearranges them in Windows as Display settings does. "
             + "Add phone, Pi or PC puts one more screen beside this PC's (purple): a phone with Glissando's Android app, a Raspberry Pi running glissando-pi, or a third PC that offers itself as a screen. "
-            + "Drag it to the edge where it lies; several can share an edge. Right-click one to remove it."));
+            + "Drag it to the edge where it lies, beside this PC's screens or the other PC's (both PCs then need this version); several can share an edge. Right-click one to remove it."));
 
         var placeRow = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
         placeRow.Controls.Add(new Label { Text = "Other PC's top-left corner, in this PC's pixels:  X", AutoSize = true, Padding = new Padding(0, 6, 4, 0) });

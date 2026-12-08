@@ -351,6 +351,9 @@ public sealed class SatelliteScreen
     public Dir Edge { get; set; } = Dir.Right;
     /// <summary>The screen (Windows' display number) whose edge leads to it; 0 = any screen's outer edge on that side.</summary>
     public int Monitor { get; set; }
+    /// <summary>It lies at the other PC's screen: Edge and Monitor are that PC's, and that PC says when its cursor goes
+    /// over (Frame.PhoneCross).</summary>
+    public bool OnPeer { get; set; }
 
     public SatelliteScreen Clone() => (SatelliteScreen)MemberwiseClone();
 }

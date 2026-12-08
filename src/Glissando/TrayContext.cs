@@ -856,6 +856,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             if (l == null) return w.Clone();
             l.Edge = w.Edge;
             l.Monitor = w.Monitor;
+            l.OnPeer = w.OnPeer;
             return l;
         }).ToList();
         bool changed = merged.Count != live.Count || merged.Any(m => !live.Contains(m));
@@ -884,10 +885,23 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _phone = null;
         _capture.CanEnterPhone = null;
         _injector.CanRelayToPhone = null;
-        if (_settings.Satellites.Count == 0) return;
+        _session.PhonePlacement = null;
+        _session.PeerPhoneReached = null;
+        if (_settings.Satellites.Count == 0) { _session.SendPhonePlace(); return; }
         var phone = _phone = new Phone.SatelliteHub(_settings, _capture, _injector);
         _capture.CanEnterPhone = () => phone.AnyLinked && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
         _injector.CanRelayToPhone = () => phone.AnyLinked && !_session.LocalLocked;
+        _session.PhonePlacement = phone.PeerPlacements;
+        _session.PeerPhoneReached = (c, driving) => !_session.LocalLocked && phone.FromPeer(c, driving);
+        // A satellite at the other PC's screen linked or lost: that PC learns whether its edge leads there now.
+        string sent = "";
+        phone.StateChanged += () =>
+        {
+            string now = string.Join(";", phone.PeerPlacements());
+            if (now == sent) return;
+            sent = now;
+            _session.SendPhonePlace();
+        };
         phone.Start();
     }
 

@@ -29,6 +29,7 @@ public sealed class SatelliteHub : IDisposable
     private volatile PhoneLink? _active;
     private Rectangle _enteredFrom;
     private int _segment, _segments = 1;
+    private volatile bool _viaPeer;   // it lies at the other PC's screen (FromPeer): _enteredFrom is in that PC's pixels
 
     /// <summary>The running hub, for the settings dialog to draw (null when no satellite is in use).</summary>
     public static SatelliteHub? Current { get; private set; }
@@ -186,7 +187,7 @@ public sealed class SatelliteHub : IDisposable
         var list = _s.Satellites.ToArray();
         return list.Select(e =>
         {
-            var same = list.Where(o => o.Edge == e.Edge && o.Monitor == e.Monitor).ToList();
+            var same = list.Where(o => o.Edge == e.Edge && o.Monitor == e.Monitor && o.OnPeer == e.OnPeer).ToList();
             return (e, same.IndexOf(e), same.Count);
         }).ToArray();
     }
@@ -198,11 +199,13 @@ public sealed class SatelliteHub : IDisposable
         if (linked.Length == 0) return null;
         foreach (var (e, seg, segs) in Places())
         {
+            if (e.OnPeer) continue;   // at the other PC's screen: that PC says when (FromPeer)
             var link = linked.FirstOrDefault(l => l.Entry == e);
             if (link == null) continue;
             if (PhoneLink.FindCrossing(_capture.Layout.Mine, e.Monitor, e.Edge, p, dx, dy, out var from, seg, segs) is Crossing c)
             {
                 _active = link;
+                _viaPeer = false;
                 _enteredFrom = from;
                 _segment = seg;
                 _segments = segs;
@@ -214,14 +217,56 @@ public sealed class SatelliteHub : IDisposable
 
     private void OnOutput(Frame f) => _active?.Output(f);
 
+    /// <summary>The satellites lying at the other PC's screens and linked now, for Frame.PhonePlace; the tag is the
+    /// entry's place in the list.</summary>
+    public IReadOnlyList<PeerSatellite> PeerPlacements()
+    {
+        PhoneLink[] linked;
+        lock (_gate) linked = _links.Values.Where(l => l.Authenticated && l.Entry != null).ToArray();
+        var list = _s.Satellites;
+        var out_ = new List<PeerSatellite>();
+        foreach (var (e, seg, segs) in Places())
+        {
+            int tag = list.IndexOf(e);
+            if (!e.OnPeer || tag < 0 || tag > 255 || !linked.Any(l => l.Entry == e)) continue;
+            out_.Add(new PeerSatellite((byte)tag, e.Edge, e.Monitor, seg, segs));
+        }
+        return out_;
+    }
+
+    /// <summary>The other PC's cursor went over its edge to one of these satellites (Target.Y = its tag): drive it
+    /// from here (<paramref name="driving"/>: this PC drove the other PC there), or relay the other PC's own mouse to
+    /// it. False if it cannot be driven now.</summary>
+    public bool FromPeer(Crossing c, bool driving)
+    {
+        var list = _s.Satellites;
+        int tag = c.Target.Y;
+        if (tag < 0 || tag >= list.Count || list[tag] is not { OnPeer: true } e) return false;
+        PhoneLink? link;
+        lock (_gate) link = _links.Values.FirstOrDefault(l => l.Authenticated && l.Entry == e);
+        if (link == null) return false;
+        var peer = _capture.Layout.Peer;
+        int i = Array.FindIndex(peer, m => m.Number == e.Monitor);
+        if (i < 0) return false;
+        var place = Places().First(p => p.Entry == e);
+        _active = link;
+        _viaPeer = true;
+        _enteredFrom = peer[i].Bounds;
+        _segment = place.Segment;
+        _segments = place.Segments;
+        var enter = new Crossing(c.Dir, new Point(c.Target.X, 0));
+        Log.Info($"satellite {link.Label}: entered from the other PC's screen {e.Monitor}{(driving ? "" : " (its own mouse)")}");
+        return driving ? _capture.SwitchToPhone(enter) : _injector.StartPeerRelay(enter);
+    }
+
     internal void OnReturn(PhoneLink link, ushort along)
     {
         if (link != _active || link.Entry is not { } e) return;
         var back = PhoneLink.ReturnCrossing(_enteredFrom, e.Edge, along, _segment, _segments);
         if (_capture.RemotePhone)
         {
-            Log.Info($"satellite {link.Label}: pointer came back");
-            _capture.OnPhoneReturn(back);
+            Log.Info($"satellite {link.Label}: pointer came back{(_viaPeer ? " onto the other PC's screen" : "")}");
+            if (_viaPeer) _capture.SwitchToPeer(back); else _capture.OnPhoneReturn(back);
         }
         else if (_injector.Relaying) _injector.EndRelay(back);
     }

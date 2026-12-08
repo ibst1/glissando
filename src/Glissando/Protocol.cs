@@ -49,6 +49,9 @@ public enum FrameType : byte
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
+    // A phone linked to one PC but lying at an edge of the other PC's screens (placed on the Screens tab).
+    PhonePlace = 50,     // n(1) + n x { tag(1) edge(1) monitor(i32) segment(1) segments(1) }: satellite PC -> other PC: the linked satellites lying at the receiver's screens (its display numbers); n=0: none now
+    PhoneCross = 51,     // along(i32, 0..65535) tag(i32) dir(1), as Enter: other PC -> satellite PC: its cursor went over that edge to that satellite (driven by the satellite PC, or by its own mouse: then this starts the satellite PC relaying it)
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
     // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
     PhoneHello = 60,     // version(1) nonce(16) [from the satellite: width(u16) height(u16) (v2: id(8))] name(UTF-8); answered with HelloAck. v2 = link keys (LinkCrypto)
@@ -173,6 +176,39 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
 
     public static Frame Enter(Crossing c) => CrossingFrame(FrameType.Enter, c);
     public static Frame ReturnEdge(Crossing c) => CrossingFrame(FrameType.ReturnEdge, c);
+    public static Frame PhoneCross(Crossing c) => CrossingFrame(FrameType.PhoneCross, c);
+
+    public static Frame PhonePlace(IReadOnlyList<PeerSatellite> places)
+    {
+        int n = Math.Min(places.Count, 255);
+        var p = new byte[1 + n * 8];
+        p[0] = (byte)n;
+        for (int i = 0; i < n; i++)
+        {
+            var (tag, edge, monitor, seg, segs) = places[i];
+            int o = 1 + i * 8;
+            p[o] = tag;
+            p[o + 1] = (byte)edge;
+            BinaryPrimitives.WriteInt32LittleEndian(p.AsSpan(o + 2), monitor);
+            p[o + 6] = (byte)seg;
+            p[o + 7] = (byte)segs;
+        }
+        return new(FrameType.PhonePlace, p);
+    }
+
+    public PeerSatellite[] ReadPhonePlace()
+    {
+        if (Payload.Length < 1) return [];
+        int n = Math.Min(Payload[0], (Payload.Length - 1) / 8);
+        var list = new List<PeerSatellite>();
+        for (int i = 0; i < n; i++)
+        {
+            int o = 1 + i * 8;
+            if (Payload[o + 1] > 3) continue;
+            list.Add(new(Payload[o], (Dir)Payload[o + 1], I32(o + 2), Payload[o + 6], Math.Max((byte)1, Payload[o + 7])));
+        }
+        return list.ToArray();
+    }
 
     private static Frame CrossingFrame(FrameType t, Crossing c)
     {
@@ -738,3 +774,7 @@ public static class MovePacing
         return (int)Math.Clamp(rttMs / 3, 15, MaxGapMs);
     }
 }
+
+/// <summary>A phone or Pi linked to the other PC but lying at an edge of this PC's screens (Frame.PhonePlace):
+/// its tag (sent back in PhoneCross), the edge, this PC's display number, and its part of a shared edge.</summary>
+public readonly record struct PeerSatellite(byte Tag, Dir Edge, int Monitor, int Segment, int Segments);

@@ -75,6 +75,37 @@ public sealed class Session : IDisposable
     public bool Controlling => _capture.RemotePeer;
     public bool Controlled => _injector.Active;
 
+    // ---- a phone at an edge of the other PC's screens ----
+    // The phone talks to one PC only (the phone PC). Placed at the other PC's screen, that PC sees its cursor reach
+    // the edge - driven from here, or by its own mouse - and says so with PhoneCross; the phone PC then drives the
+    // phone (or relays the other PC's input to it), and the way back lands on the other PC's edge again.
+
+    /// <summary>Satellite PC: its phones and Pis lying at the other PC's screens and linked now.</summary>
+    public Func<IReadOnlyList<PeerSatellite>>? PhonePlacement { get; set; }
+
+    /// <summary>Satellite PC: the other PC's cursor went over to a satellite (Target.X along its edge, Target.Y its
+    /// tag); driving = this PC drove it there. True if the satellite took it.</summary>
+    public Func<Crossing, bool, bool>? PeerPhoneReached { get; set; }
+
+    /// <summary>The other PC's phones and Pis lying at edges of my screens, linked now.</summary>
+    private volatile PeerSatellite[] _peerPhones = [];
+
+    /// <summary>Tell the other PC where the phone lies, if on its screens (on change, and when linked).</summary>
+    public void SendPhonePlace()
+    {
+        if (!Authenticated) return;
+        Send(Frame.PhonePlace(PhonePlacement?.Invoke() ?? []));
+    }
+
+    /// <summary>The cursor goes over to one of the other PC's satellites here: Target.X along its edge, Target.Y its tag.</summary>
+    private Crossing? PeerPhoneCrossing(MonitorRect[] mine, Point p, int dx, int dy)
+    {
+        foreach (var sat in _peerPhones)
+            if (Phone.PhoneLink.FindCrossing(mine, sat.Monitor, sat.Edge, p, dx, dy, out _, sat.Segment, sat.Segments) is Crossing c)
+                return new Crossing(c.Dir, new Point(c.Target.X, sat.Tag));
+        return null;
+    }
+
     /// <summary>User asked to keep the cursor on this PC (Win+Alt+K or the tray menu). Not persisted.</summary>
     public bool Locked { get; private set; }
 
@@ -876,6 +907,9 @@ public sealed class Session : IDisposable
         // The other PC drives this one and drags one of our windows over the edge back to itself. Its own
         // mouse ends that drag there, so its viewer stops following by itself (see LocalLeftButtonUp).
         _injector.LeavingWithDrag += h => Task.Run(() => CarryOut(h, endsHere: false));
+        _capture.PeerPhoneCrossing = (p, dx, dy) => PeerPhoneCrossing(_capture.Layout.Mine, p, dx, dy);
+        _injector.PeerPhoneCrossing = (p, dx, dy) => PeerPhoneCrossing(_injector.Layout.Mine, p, dx, dy);
+        _injector.PeerPhoneHit += c => Send(Frame.PhoneCross(c));
         _injector.ReturnEdgeHit += back =>
         {
             Send(Frame.ReturnEdge(back));
@@ -897,6 +931,7 @@ public sealed class Session : IDisposable
         _s.RememberPlacement(_setupKey);
         try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); }
         if (Linked) SendHello();
+        SendPhonePlace();
         StateChanged?.Invoke();
     }
 
@@ -982,6 +1017,8 @@ public sealed class Session : IDisposable
         else { PeerLocked = false; PeerPowerSaving = false; }
         // Listing printers can take seconds (network printers); the other PC's list stays known while unlinked.
         if (v) _ = Task.Run(SendPrinters);
+        if (v) SendPhonePlace();
+        else _peerPhones = [];
         StateChanged?.Invoke();
     }
 
@@ -1120,6 +1157,35 @@ public sealed class Session : IDisposable
             case FrameType.ReturnEdge:
                 if (Authenticated && f.ReadCrossing() is Crossing back) _capture.OnReturnEdge(back);
                 break;
+
+            case FrameType.PhonePlace:
+                if (!Authenticated) break;
+                _peerPhones = f.ReadPhonePlace();
+                Log.Info(_peerPhones.Length == 0 ? $"{PeerName}'s phones and Pis: none at my screens"
+                    : $"{PeerName}'s phones and Pis at my screens: {string.Join(", ", _peerPhones.Select(s => $"{s.Edge} of {s.Monitor}"))}");
+                break;
+
+            case FrameType.PhoneCross:
+            {
+                if (!Authenticated || f.ReadCrossing() is not Crossing toPhone) break;
+                if (_capture.RemotePeer)
+                {
+                    // This PC drove the other PC's cursor over the edge: drive the phone from here.
+                    if (PeerPhoneReached?.Invoke(toPhone, true) != true) _capture.ReleasePeer();
+                    break;
+                }
+                // The other PC's own mouse went over to the phone: it now drives this PC, which relays to the phone.
+                // Refused, as Enter is, while this PC's own mouse drives the phone.
+                if (_capture.RemotePhone && _capture.OwnMouseUsedWithin(2000))
+                {
+                    Log.Info("the other PC's way to the phone refused: this PC's mouse is driving it");
+                    Send(new Frame(FrameType.Detached, []));
+                    break;
+                }
+                if (_capture.Remote) _capture.Release();
+                if (PeerPhoneReached?.Invoke(toPhone, false) != true) Send(new Frame(FrameType.Detached, []));
+                break;
+            }
 
             case FrameType.Clipboard:
                 if (Authenticated) ReceiveClipboard(f);
@@ -1411,7 +1477,8 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorDropped or FrameType.FileCutDone;
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorDropped or FrameType.FileCutDone
+        or FrameType.PhonePlace or FrameType.PhoneCross;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>
     private void Send(Frame f)
