@@ -236,7 +236,16 @@ public sealed class Session : IDisposable
     }
 
     /// <summary>Viewer side: an interaction with the mirror (pointer, click, wheel, key) for the source PC.</summary>
-    public void SendMirrorInput(Frame f) { if (Authenticated) Send(f); }
+    public void SendMirrorInput(Frame f)
+    {
+        if (!Authenticated) return;
+        // Pasting into a mirror pastes the other PC's clipboard: bring it this PC's first (V or Insert going down;
+        // SendClipboard skips an unchanged one). Queued ahead of the key, so it is there when the key lands.
+        if (_s.SyncClipboard && f.Type == FrameType.MirrorKey && f.Payload.Length >= 6 && (f.Payload[5] & 1) == 0
+            && f.U16(1) is 0x56 or 0x2D)
+            SendClipboard();
+        Send(f);
+    }
 
     public void StopMirror(IntPtr hwnd)
     {
@@ -1269,6 +1278,11 @@ public sealed class Session : IDisposable
                     Mirror.MirrorSender? target;
                     lock (_mirrorGate) _mirrors.TryGetValue(Frame.MirrorIdOf(f), out target);
                     target?.Input(f);
+                    // Copying in the mirror (Ctrl+C, Ctrl+X, a menu's Copy) changes this PC's clipboard, but no
+                    // cursor crosses over to carry it to the viewer's PC, so pasting there gave the old text
+                    // (browser LU -> Melior RS, 2026-12-08). After a key or click into the mirror, send the clipboard
+                    // once things settle; SendClipboard skips it when nothing changed.
+                    if (target != null && f.Type is FrameType.MirrorKey or FrameType.MirrorMouse && _s.SyncClipboard) ClipboardSoon();
                 }
                 break;
 
@@ -1802,6 +1816,14 @@ public sealed class Session : IDisposable
     }
 
     // ---- clipboard -------------------------------------------------------------
+
+    private System.Threading.Timer? _clipSoon;
+    /// <summary>SendClipboard 400 ms after the last call (a copy takes the program a moment).</summary>
+    private void ClipboardSoon()
+    {
+        var t = _clipSoon ??= new System.Threading.Timer(_ => SendClipboard());
+        t.Change(400, Timeout.Infinite);
+    }
 
     private void SendClipboard()
     {
