@@ -78,6 +78,10 @@ public sealed class InputInjector
     // StaleModifierMs while no key at all is held, here or by the peer, is released and logged.
     private static readonly (ushort vk, bool ext, string name)[] SidedModifiers =
     [
+        // First CapsLock: Sostenuto (CapsLock -> right Ctrl) holds right Ctrl for as long as Windows says CapsLock
+        // is down. With CapsLock's release lost it pressed right Ctrl again right after each release of it, every
+        // four seconds, and RS typed as if Ctrl were held (2026-12-08 10:47). Releasing CapsLock lets it stop.
+        (0x14, false, "CapsLock"),
         (Native.VK_LSHIFT, false, "LShift"), (Native.VK_RSHIFT, true, "RShift"),
         (Native.VK_LCONTROL, false, "LCtrl"), (Native.VK_RCONTROL, true, "RCtrl"),
         (Native.VK_LMENU, false, "LAlt"), (Native.VK_RMENU, true, "RAlt"),
@@ -298,6 +302,20 @@ public sealed class InputInjector
         SetActive(true);
     }
 
+    // Going back over the edge takes a push toward it, not a nudge: a mouse left lying by the edge, bumped while
+    // typing on this PC's keyboard, took the pointer -- and the keyboard with it -- back to the other PC
+    // (2026-12-08 10:46:40). At least PushPx of travel toward that edge within PushWindowMs.
+    private const int PushPx = 30, PushWindowMs = 400;
+    private readonly Queue<(long t, int dx, int dy)> _recentMoves = new();
+
+    private bool PushedToward(Dir d)
+    {
+        var u = Layout.Unit(d);
+        long sum = 0;
+        foreach (var m in _recentMoves) sum += (long)m.dx * u.X + (long)m.dy * u.Y;
+        return sum >= PushPx;
+    }
+
     private void Move(int dx, int dy)
     {
         if (!Active) return;
@@ -317,6 +335,9 @@ public sealed class InputInjector
     {
         Native.Send(Native.Mouse(Native.MOUSEEVENTF_MOVE, dx, dy));
         _winDrag.Follow();
+        long t = System.Diagnostics.Stopwatch.GetTimestamp();
+        _recentMoves.Enqueue((t, dx, dy));
+        while (_recentMoves.Count > 0 && t - _recentMoves.Peek().t > System.Diagnostics.Stopwatch.Frequency * PushWindowMs / 1000) _recentMoves.Dequeue();
         if (!Native.GetCursorPos(out var cur)) return;
         var p = new Point(cur.X - _screen.X, cur.Y - _screen.Y);
         if (!_returnArmed)
@@ -325,6 +346,8 @@ public sealed class InputInjector
             if (!Layout.NearCrossingEdge(p, ArmMargin)) _returnArmed = true;
             return;
         }
+        if (Layout.FindCrossing(p, dx, dy) is Crossing maybe && !PushedToward(maybe.Dir))
+            return;   // a nudge of a mouse left lying at the edge, not a push over it: stay (keys stay too)
         if (Layout.FindCrossing(p, dx, dy) is not Crossing back)
         {
             // Not back to the other PC: on over to the phone, if one lies at this edge.
