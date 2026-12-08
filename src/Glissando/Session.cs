@@ -149,7 +149,8 @@ public sealed class Session : IDisposable
     /// to the PC it mirrors: the tray closes that mirror, so the original shows there again.</summary>
     public event Action<IntPtr, bool>? OwnWindowDraggedOut;   // the viewer, and whether this PC's own mouse carries it
 
-    private volatile byte _carryId;   // the mirror whose viewer follows the pointer on the other PC, 0 if none
+    private volatile byte _carryId;
+    private long _leftRemoteAt;   // the mirror whose viewer follows the pointer on the other PC, 0 if none
 
     /// <summary>A window was dragged over the edge to the other PC: mirror it there (hidden here), its viewer
     /// following the pointer until the drag ends. Windows cannot move a window between computers; this is how
@@ -796,6 +797,10 @@ public sealed class Session : IDisposable
         };
         _capture.LeftRemote += () =>
         {
+            _leftRemoteAt = Environment.TickCount64;
+            // The cursor is home: whatever this PC's mouse does now is meant for what it can see here, not for a
+            // hidden mirrored window it drove a moment ago through the viewer on the other PC.
+            if (Mirroring) Mirror.WindowHider.SetClickThrough(true);
             CursorHider.Restore();
             StateChanged?.Invoke();
             // Came back before letting go: the viewer over there stops following.
@@ -844,6 +849,9 @@ public sealed class Session : IDisposable
             // Raised on the input-hook thread for every local key and click: decide and reveal off it, since
             // showing a window again (SetWindowPos, a redraw) waits on that window's program.
             if (!Mirroring) return;
+            // Just back from the other PC: the first clicks are part of moving about, not work in a window that
+            // cannot be seen (a click 1.2 s after coming home showed Melior again on RS, 2026-12-08).
+            if (at != null && Environment.TickCount64 - Interlocked.Read(ref _leftRemoteAt) < 3000) return;
             Task.Run(() => RevealIfHit(at));
         };
         void RevealIfHit(Point? at)
