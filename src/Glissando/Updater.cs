@@ -24,7 +24,9 @@ internal sealed class Updater : IDisposable
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 5_000 };
     private readonly string _exe = Environment.ProcessPath ?? Application.ExecutablePath;
     // Spread out: both PCs share the exe through Unisono, and both writing it at once would clash.
-    private DateTime _nextGitHub = DateTime.UtcNow.AddMinutes(2 + Random.Shared.Next(30));
+    // A minute or two after start, then every GitHubEvery: up to half an hour of waiting after a restart left
+    // a new release unnoticed (2026-12-08 13:38).
+    private DateTime _nextGitHub = DateTime.UtcNow.AddSeconds(60 + Random.Shared.Next(60));
     private bool _downloading;
     private string? _pending;
 
@@ -50,6 +52,9 @@ internal sealed class Updater : IDisposable
     public string? Pending => _pending;
 
     /// <summary>The other PC has (or runs) a newer build: look on GitHub now instead of at the next round.</summary>
+    /// <summary>Look on GitHub now (tray: Check for updates).</summary>
+    public void CheckNow() { Log.Info("update: checking GitHub now (asked from the tray)"); _nextGitHub = DateTime.UtcNow; }
+
     public void CheckSoon(string version)
     {
         if (Build(version) <= Math.Max(Build(Program.Version), Build(_pending))) return;
