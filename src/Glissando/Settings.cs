@@ -112,6 +112,10 @@ public sealed class Settings
     /// (a key then no longer takes this PC back; its mouse still does). Win+Alt+K keeps the keyboard here.</summary>
     public bool KeyboardFollowsCursor { get; set; }
 
+    /// <summary>One pointer between the PCs: when the other PC's mouse takes the pointer home from here, this
+    /// PC's cursor is hidden and its own mouse goes on driving the pointer over there.</summary>
+    public bool OnePointer { get; set; } = true;
+
     /// <summary>Make a window invisible on this PC while it is mirrored to the other one; it shows again when the
     /// mirror stops, or as soon as someone clicks or types on this PC.</summary>
     public bool HideMirroredWindow { get; set; } = true;
