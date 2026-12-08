@@ -512,6 +512,7 @@ public sealed class InputInjector
         if (up) { _keysDown.Remove(key); _keyDownAt.Remove(key); }
         else { _keysDown.Add(key); _keyDownAt[key] = System.Diagnostics.Stopwatch.GetTimestamp(); }
         if (Host.InputCapture.KeyLog) Log.Info($"apply key vk=0x{vk:X2} {(up ? "up  " : "down")} ext={ext} scan=0x{scan:X2}");
+        else if (Host.InputCapture.ModLog && Native.IsModifierVk(vk)) Log.Info($"mod apply vk=0x{vk:X2} {(up ? "up  " : "down")} from the other PC active={Active}");
 
         // An injected held modifier only sticks to the very next key, so a held Shift gave one capital then
         // lowercase. Before each non-modifier key-down, re-assert every modifier the controller is holding,
