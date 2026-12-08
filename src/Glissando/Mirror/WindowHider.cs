@@ -129,8 +129,12 @@ internal static class WindowHider
     {
         lock (Gate)
         {
-            if (!Hidden.ContainsKey(hwnd) || buttonsHeld) return;
-            if (LastDriven.TryGetValue(hwnd, out long at) && Environment.TickCount64 - at < 1500) return;
+            if (!Hidden.ContainsKey(hwnd)) return;
+            long idle = LastDriven.TryGetValue(hwnd, out long at) ? Environment.TickCount64 - at : long.MaxValue;
+            // A button held through the mirror keeps it solid - but not for ever: a release that never came (the
+            // pointer left the viewer with the button down) left Melior solid and the next local click there
+            // brought it back into view on RS (2026-12-08).
+            if (idle < 1500 || buttonsHeld && idle < 5000) return;
             SetClickThroughLocked(hwnd, true);
         }
     }
