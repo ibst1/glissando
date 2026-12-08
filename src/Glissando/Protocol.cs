@@ -49,6 +49,7 @@ public enum FrameType : byte
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
     OwnMouse = 41,       // empty: this PC's own mouse is in use here (at most once a second): the other PC's keyboard, following the cursor, types here again
+    KeyboardLeft = 46,   // empty: this PC's keyboard no longer types on the receiver; it lets go of every modifier its own keyboard does not hold (remappers' too)
     MirrorMaximize = 45, // id(1): source -> viewer: the mirrored window was maximized (its own button): maximize the viewer instead, on the viewer's screen
     MirrorIdentity = 43, // id(1) + UTF-8: the mirrored window's DalSegno identity ("rule:<alias>" or "<exe>|<class>"), for the viewer PC's DalSegno
     DalSegnoRules = 44,  // id(1) index(1) total(1) + a chunk of UTF-8: this PC's DalSegno rules, as DalSegno handed them over (opaque to Glissando)

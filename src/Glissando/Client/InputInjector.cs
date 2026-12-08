@@ -194,6 +194,33 @@ public sealed class InputInjector
         SendKey(vk, 0, up: true, ext);
     }
 
+    /// <summary>The keyboard moved to another PC (Sebastian's rule, 2026-12-08: every modifier is let go when the
+    /// keyboard switches PC). Release every modifier and CapsLock Windows holds here that this PC's own keyboard
+    /// does not: the other PC's (still in our set), and what a remapper here made of them or holds on its own
+    /// (Sostenuto's right Ctrl for CapsLock, DalSegno's). One this keyboard really holds stays down.</summary>
+    public void ReleaseModifiersOnSwitch(string why, Func<ushort, bool> heldHere)
+    {
+        lock (_gate)
+        {
+            var released = new List<string>();
+            // While the other PC drives this one, what it holds is held on purpose (its keyboard repeats it).
+            foreach (var k in Active ? [] : _keysDown.Where(k => Native.IsModifierVk(k.vk) || k.vk == 0x14).ToArray())
+            {
+                _keysDown.Remove(k); _keyDownAt.Remove(k);
+                ReleaseModifier(k.vk, k.ext);
+                released.Add($"vk=0x{k.vk:X2} (other PC's)");
+            }
+            foreach (var (vk, ext, name) in SidedModifiers)
+            {
+                if (!Native.IsDown(vk) || heldHere(vk) || _keysDown.Any(k => k.vk == vk)) continue;
+                _orphanSince.Remove(vk);
+                ReleaseModifier(vk, ext);
+                released.Add(name);
+            }
+            if (released.Count > 0) Log.Info($"keyboard switched ({why}): released {string.Join(", ", released)}");
+        }
+    }
+
     private void ReleaseStaleModifiers()
     {
         ReleaseOrphanModifiers(null);
