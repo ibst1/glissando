@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Glissando.Mirror;
@@ -365,6 +366,29 @@ internal sealed class MirrorWindow : Form
             }
         }
         base.WndProc(ref m);
+        if (m.Msg == WM_GETMINMAXINFO) KeepMaximizedToWorkArea(m.LParam);
+    }
+
+    // A window without a border, maximized, covers the taskbar. MaximizedBounds (set in ToggleMaximize) only
+    // held for the screen it was set on: maximized another way (the source's own Maximize, Win+Up, DalSegno) or
+    // after moving to a smaller screen, the mirror covered that screen's taskbar (2026-12-08 15:34). Answer
+    // Windows' question for the screen the window is on now, every time: its work area, relative to the screen.
+    private const int WM_GETMINMAXINFO = 0x0024;
+    [StructLayout(LayoutKind.Sequential)] private struct MINMAXINFO { public Point reserved, maxSize, maxPosition, minTrack, maxTrack; }
+    [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hmon, ref MONITORINFO mi);
+
+    private void KeepMaximizedToWorkArea(IntPtr lParam)
+    {
+        IntPtr mon = MonitorFromWindow(Handle, 2 /* MONITOR_DEFAULTTONEAREST */);
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (mon == IntPtr.Zero || !GetMonitorInfo(mon, ref mi)) return;
+        var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+        mmi.maxPosition = new Point(mi.rcWork.Left - mi.rcMonitor.Left, mi.rcWork.Top - mi.rcMonitor.Top);
+        mmi.maxSize = new Point(mi.rcWork.Right - mi.rcWork.Left, mi.rcWork.Bottom - mi.rcWork.Top);
+        Marshal.StructureToPtr(mmi, lParam, false);
     }
 
     protected override void OnDeactivate(EventArgs e)
