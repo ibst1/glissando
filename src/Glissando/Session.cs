@@ -1461,6 +1461,7 @@ public sealed class Session : IDisposable
             case FrameType.MirrorChunk:
             case FrameType.MirrorEnd:
             case FrameType.MirrorCarry:
+            case FrameType.MirrorMaximize:
             case FrameType.MirrorIdentity:
                 if (Authenticated) MirrorReceived?.Invoke(f);
                 break;
@@ -1609,7 +1610,7 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorDropped or FrameType.FileCutDone
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorMaximize or FrameType.MirrorDropped or FrameType.FileCutDone
         or FrameType.PhonePlace or FrameType.PhoneCross;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>

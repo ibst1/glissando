@@ -152,6 +152,7 @@ internal sealed class MirrorSender
     {
         byte[]? prev = null, spare = null;
         int prevStride = 0, prevW = 0, prevH = 0, lastW = -1, lastH = -1, lastTile = 0, refreshCursor = 0;
+        bool wasZoomed = IsZoomed(_hwnd);
         ushort frameId = 0;
         var logClock = Stopwatch.StartNew();
         var refreshClock = Stopwatch.StartNew();
@@ -220,6 +221,16 @@ internal sealed class MirrorSender
                     });
                 }
 
+                // Maximized by its own button, clicked in the viewer: it filled THIS PC's screen, and the viewer
+                // then sized it back to fit -- maximizing seemed to do nothing (2026-12-08). Let the viewer maximize
+                // on its own screen; its new size comes back as a MirrorResize.
+                bool zoomed = IsZoomed(_hwnd);
+                if (zoomed && !wasZoomed)
+                {
+                    _send(Frame.MirrorMaximize(_id));
+                    Log.Info($"mirror #{_id}: source window maximized; the viewer maximizes on its own screen");
+                }
+                wasZoomed = zoomed;
                 if (w != lastW || h != lastH)
                 {
                     string title = Title;
@@ -330,4 +341,5 @@ internal sealed class MirrorSender
             send(Frame.MirrorChunk(id, frameId, (ushort)i, (ushort)count, region.X, region.Y, region.Width, region.Height, full, jpeg.AsSpan(off, len)));
         }
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
 }

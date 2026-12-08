@@ -84,6 +84,9 @@ internal sealed class MirrorReceiver
                 Ui?.Invoke(() => { if (_window is { IsDisposed: false, IsHandleCreated: true } w) DalSegnoLink.SetIdentity(w.Handle, identity); });
                 break;
             }
+            case FrameType.MirrorMaximize:
+                Ui?.Invoke(() => { if (_window is { IsDisposed: false } w) w.MaximizeForSource(); });
+                break;
             case FrameType.MirrorCarry:
                 if (f.Payload.Length >= 2) { bool on = f.Payload[1] != 0; Ui?.Invoke(() => SetCarry(on)); }
                 break;
