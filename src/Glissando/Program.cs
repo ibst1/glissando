@@ -53,6 +53,7 @@ internal static class Program
                 case "--setup": setup = true; break;
                 case "--exit": exitOther = true; break;
                 case "--keylog": Host.InputCapture.KeyLog = true; break;
+                case "--modlog": Host.InputCapture.ModLogForced = true; break;
                 case "--cursor-test":
                     // Hidden: blank the system cursors for two seconds and restore them, to check the mechanism.
                     Host.CursorHider.Hide();

@@ -439,6 +439,15 @@ public sealed class InputCapture : IDisposable
         // The left Ctrl as the KEYBOARD holds it, in every mode: only a physical press counts for our hotkeys.
         if (info.vkCode == Native.VK_LCONTROL && (info.flags & Native.LLKHF_INJECTED) == 0) _physLCtrl = !up;
         if ((info.flags & Native.LLKHF_INJECTED) == 0 && !up) Interlocked.Exchange(ref _lastTypedTicks, Stopwatch.GetTimestamp());
+        if (ModLog && Native.IsModifierVk(info.vkCode))
+        {
+            bool inj = (info.flags & Native.LLKHF_INJECTED) != 0;
+            string who = !inj ? "keyboard" : info.dwExtraInfo == Native.InjectTag ? "glissando" : $"other(0x{info.dwExtraInfo.ToInt64():X})";
+            // Auto-repeat of a held modifier comes many times a second: log a press once, and every release.
+            if (up || !_modLogged.TryGetValue((info.vkCode, who), out bool wasDown) || !wasDown)
+                Log.Info($"mod hook vk=0x{info.vkCode:X2} {(up ? "up  " : "down")} from={who}{ModMode(this)}");
+            _modLogged[(info.vkCode, who)] = !up;
+        }
         if ((info.flags & Native.LLKHF_INJECTED) == 0)
             lock (_physDown) { if (up) _physDown.Remove(info.vkCode); else _physDown[info.vkCode] = Stopwatch.GetTimestamp(); }
         // PowerToys' Find My Mouse (Ctrl twice) reads the keyboard through Raw Input, which no hook can hold back,
@@ -551,6 +560,7 @@ public sealed class InputCapture : IDisposable
         // modifier (Shift while arrowing, Ctrl while typing) alive across a dropped packet on the lossy link,
         // and for an ordinary key it produces hold-to-repeat on the other PC.
         if (KeyLog) Log.Info($"fwd key vk=0x{info.vkCode:X2} {(up ? "up  " : "down")} ext={ext} scan=0x{info.scanCode:X2}");
+        else if (ModLog && Native.IsModifierVk(info.vkCode)) Log.Info($"mod fwd vk=0x{info.vkCode:X2} {(up ? "up  " : "down")} to the other PC"); 
         Emit(Frame.Key(key.Item1, key.Item2, up, ext));
         return 1;
     }
@@ -566,6 +576,15 @@ public sealed class InputCapture : IDisposable
 
     /// <summary>Log every key forwarded and applied, to diagnose lost keystrokes. Enable with --keylog.</summary>
     public static bool KeyLog;
+
+    /// <summary>Log modifier keys only (Shift, Ctrl, Alt, Win, CapsLock, NumLock, ScrollLock) -- never other keys,
+    /// so no typed text, passwords or patient data reach the log. On through 2026-12-09 to find where releases
+    /// get lost between the PCs and Sostenuto (Sebastian, 2026-12-08: "Tangentlogga hela dagen imorgon").</summary>
+    public static bool ModLog => ModLogForced || DateTime.Now < ModLogUntil;
+    public static bool ModLogForced;
+    private readonly Dictionary<(uint vk, string who), bool> _modLogged = [];
+    public static readonly DateTime ModLogUntil = new(2026, 12, 10);
+    internal static string ModMode(InputCapture? c) => c == null ? "" : $" remote={c.Remote} fwd={c._forwardKeys} controlled={c.BeingControlled} away={c.PointerAway}";
 
     // Our hotkeys want the LEFT Ctrl, physically pressed, and no right Ctrl. Sostenuto turns CapsLock into a
     // right Ctrl, and with CapsAltIsCtrl its CapsLock+Alt+J/L (!>^j, !>^l) sends Ctrl+Left/Right by pressing
