@@ -72,6 +72,29 @@ public sealed class Session : IDisposable
 
     /// <summary>The other PC's build id from its Hello, e.g. "0.3.8+1a2b3c4".</summary>
     public string PeerVersion { get; private set; } = "";
+
+    /// <summary>The newer build the other PC has downloaded and waits to restart into ("" = none, or it never said).</summary>
+    public string PeerPendingUpdate { get; private set; } = "";
+
+    /// <summary>The other PC has a newer build ready than this PC runs: fetch it too, so both restart together.</summary>
+    public event Action<string>? PeerUpdateReady;
+
+    /// <summary>The other PC's tray restarts both PCs: restart this one too.</summary>
+    public event Action? RestartRequested;
+
+    public void RestartTogether()
+    {
+        Log.Info("restarting both PCs (from this PC's tray)");
+        if (Authenticated) Send(new Frame(FrameType.RestartTogether, []));
+    }
+    private string _announcedUpdate = "";
+
+    /// <summary>Tell the other PC which newer build this PC has ready (null: none), now and after every relink.</summary>
+    public void AnnounceUpdate(string? version)
+    {
+        _announcedUpdate = version ?? "";
+        if (Authenticated) Send(new Frame(FrameType.UpdateReady, Encoding.UTF8.GetBytes(_announcedUpdate)));
+    }
     public bool Controlling => _capture.RemotePeer;
     public bool Controlled => _injector.Active;
 
@@ -1150,6 +1173,8 @@ public sealed class Session : IDisposable
         Log.Info(v ? $"peer authenticated: {PeerName}" : "peer lost");
         if (v) { _lastPong = Stopwatch.GetTimestamp(); _pingsSincePong = 0; } // the "does it hear us" clock starts now
         if (v) SendStatus(); // the reliable stream is reset on link change, not on re-auth over the same link
+        if (v && _announcedUpdate.Length > 0) Send(new Frame(FrameType.UpdateReady, Encoding.UTF8.GetBytes(_announcedUpdate)));
+        if (!v) PeerPendingUpdate = "";
         else { PeerLocked = false; PeerPowerSaving = false; PeerAway = false; }
         // Listing printers can take seconds (network printers); the other PC's list stays known while unlinked.
         if (v) _ = Task.Run(SendPrinters);
@@ -1408,6 +1433,18 @@ public sealed class Session : IDisposable
                 }
                 break;
 
+            case FrameType.UpdateReady:
+                if (!Authenticated) break;
+                PeerPendingUpdate = Encoding.UTF8.GetString(f.Payload);
+                Log.Info(PeerPendingUpdate.Length == 0 ? $"{PeerName} has no update waiting"
+                    : $"{PeerName} has {PeerPendingUpdate} ready; both restart into it together");
+                if (PeerPendingUpdate.Length > 0) PeerUpdateReady?.Invoke(PeerPendingUpdate);
+                break;
+
+            case FrameType.RestartTogether:
+                if (Authenticated) RestartRequested?.Invoke();
+                break;
+
             case FrameType.KeyboardLeft:
                 // The other PC's keyboard went home: nothing it held here, nor anything a remapper here made of it,
                 // stays down.
@@ -1647,7 +1684,7 @@ public sealed class Session : IDisposable
     private static bool IsReliableType(FrameType t) => t is FrameType.Key or FrameType.TypedKey or FrameType.MouseButton
         or FrameType.Enter or FrameType.Leave or FrameType.ReturnEdge or FrameType.Detached or FrameType.Status
         or FrameType.MirrorMouse or FrameType.MirrorKey    // a click or key into a mirror must land; pointer moves may not
-        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorMaximize or FrameType.KeyboardLeft or FrameType.MirrorDropped or FrameType.FileCutDone
+        or FrameType.MirrorStop or FrameType.MirrorResize or FrameType.MirrorHotkey or FrameType.MirrorCarry or FrameType.MirrorMaximize or FrameType.KeyboardLeft or FrameType.UpdateReady or FrameType.RestartTogether or FrameType.MirrorDropped or FrameType.FileCutDone
         or FrameType.PhonePlace or FrameType.PhoneCross;
 
     /// <summary>Send a frame; the ones that must not be lost go several times with a dedup id appended.</summary>

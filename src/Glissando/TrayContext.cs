@@ -74,6 +74,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     private readonly InputInjector _injector;
     private readonly Icon _iconIdle, _iconReady, _iconControlling, _iconControlled, _iconLocked, _iconError;
     private readonly ToolStripMenuItem _lockItem;
+    private readonly ToolStripMenuItem _restartItem;
+    private Font? _boldFont, _plainFont;
     private readonly ToolStripSeparator _networkSeparator;
     private readonly List<ToolStripItem> _networkItems = [];
     private readonly ToolStripMenuItem _mirrorItem;
@@ -172,7 +174,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         menu.Items.Add("Open log", null, (_, _) => OpenPath(Log.FilePath));
         menu.Items.Add("Copy diagnostics", null, (_, _) => CopyDiagnostics());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Restart", null, (_, _) => Exit(restart: true));
+        _restartItem = new ToolStripMenuItem("Restart", null, (_, _) => RestartAll());
+        menu.Items.Add(_restartItem);
         menu.Items.Add("Exit", null, (_, _) => Exit());
         // Track the last real application window that was in front, so "Mirror the active window" targets what
         // the user was actually using -- reading the foreground when the tray menu opens grabs the wrong (tiny
@@ -302,14 +305,15 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _session.VersionMismatch += (peer, version) => _window.BeginInvoke(() => _tray.ShowBalloonTip(15000, "Glissando",
             $"{peer} runs Glissando {version}, this PC {Program.Version}. Different builds can break mirroring and dragging windows across: update the older one.",
             ToolTipIcon.Warning));
-        _updater = new Updater(
-            enabled: () => _settings.AutoUpdate,
-            busy: UpdateWouldDisturb,
-            restart: v =>
-            {
-                _tray.ShowBalloonTip(3000, "Glissando", $"Updating to {v}: restarting.", ToolTipIcon.Info);
-                Exit(restart: true);
-            });
+        _updater = new Updater(enabled: () => _settings.AutoUpdate, announce: v => _session.AnnounceUpdate(v));
+        _updater.Changed += UpdateTray;
+        _session.RestartRequested += () => _window.BeginInvoke(() =>
+        {
+            Log.Info("the other PC restarts both PCs: restarting");
+            Exit(restart: true);
+        });
+        _session.PeerUpdateReady += v => _window.BeginInvoke(() => { _updater?.CheckSoon(v); UpdateTray(); });
+        _session.VersionMismatch += (_, v) => _window.BeginInvoke(() => _updater?.CheckSoon(v));
         _session.PrintNotice += (text, error) => _window.BeginInvoke(() =>
             _tray.ShowBalloonTip(error ? 15000 : 5000, "Glissando", text, error ? ToolTipIcon.Warning : ToolTipIcon.Info));
         if (Printing.PrintFolder.EnsureSendTo() is string link) Log.Info($"made the Send to entry {link}");
@@ -770,7 +774,19 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             : _session.CableUp ? TrayIcons.Badge.Cable
             : _session.UdpUp ? TrayIcons.Badge.Network
             : TrayIcons.Badge.None;
-        icon = TrayIcons.WithBadge(icon, badge);
+        // A newer build: a green dot in the upper right corner when every linked PC has it ready (the Restart
+        // item then updates them all at once), an amber ring while only some have it.
+        var updates = Updates();
+        icon = TrayIcons.WithBadge(icon, badge, updates);
+        if (updates != UpdateState.None) tipText = Trim((updates == UpdateState.All ? "UPDATE READY - " : "update on its way - ") + tipText, 63);
+        string newest = NewestBuild();
+        bool both = _session.Authenticated && Updater.Build(_session.PeerVersion) >= CoordinatedUpdatesSince;
+        _restartItem.Text = updates == UpdateState.All ? $"Update {(both ? "both PCs" : "this PC")} to {newest} (restart)"
+            : updates == UpdateState.Some ? $"Restart {(both ? "both PCs" : "")} (update {newest} not yet on every PC)".Replace("  ", " ")
+            : both ? "Restart both PCs" : "Restart";
+        _boldFont ??= new Font(_restartItem.Font, FontStyle.Bold);
+        _plainFont ??= _restartItem.Font;
+        _restartItem.Font = updates == UpdateState.All ? _boldFont : _plainFont;
         if (_tray.Text != tipText) _tray.Text = tipText;
         if (!ReferenceEquals(_tray.Icon, icon)) _tray.Icon = icon;
     }
@@ -915,6 +931,51 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _screenServer.Start();
     }
 
+    /// <summary>How far the linked PCs are with a newer build: none has one, some do, or all do (then the tray
+    /// offers to restart them all into it together).</summary>
+    internal enum UpdateState { None, Some, All }
+
+    /// <summary>Builds from this one on say which build they have ready (UpdateReady) and restart together
+    /// (RestartTogether). An older peer does neither: it is left out of "all".</summary>
+    private const int CoordinatedUpdatesSince = 227;
+
+    private string NewestBuild()
+    {
+        string best = Program.Version;
+        foreach (var v in new[] { _updater?.Pending, _session.PeerVersion, _session.PeerPendingUpdate })
+            if (Updater.Build(v) > Updater.Build(best)) best = v!;
+        return best;
+    }
+
+    private UpdateState Updates()
+    {
+        int running = Updater.Build(Program.Version);
+        int here = Math.Max(running, Updater.Build(_updater?.Pending));
+        if (!_session.Authenticated) return here > running ? UpdateState.All : UpdateState.None;
+        int peerRunning = Updater.Build(_session.PeerVersion);
+        int peer = Math.Max(peerRunning, Updater.Build(_session.PeerPendingUpdate));
+        int newest = Math.Max(here, peer);
+        // Nothing downloaded anywhere: all well if both run the same build; otherwise one lags behind.
+        if (here == running && peer == peerRunning) return running == peerRunning ? UpdateState.None : UpdateState.Some;
+        // Every PC has the newest build ready (or runs it), and something is to restart into it.
+        if (here == newest && (peer == newest || peerRunning < CoordinatedUpdatesSince)) return UpdateState.All;
+        return UpdateState.Some;
+    }
+
+    /// <summary>Restart every linked PC together (into the newest build each has ready): one click from either.</summary>
+    private void RestartAll()
+    {
+        if (_session.Authenticated && Updater.Build(_session.PeerVersion) >= CoordinatedUpdatesSince)
+        {
+            _session.RestartTogether();
+            // Let the frame (sent several times) get out before this PC goes.
+            var t = new System.Windows.Forms.Timer { Interval = 500 };
+            t.Tick += (_, _) => { t.Stop(); t.Dispose(); Exit(restart: true); };
+            t.Start();
+        }
+        else Exit(restart: true);
+    }
+
     /// <summary>"Show the screen of ..." for each linked satellite (a phone shares it; see Phone/PhoneScreen.cs), after
     /// the mirror items; "Close ..." while one is shown.</summary>
     private void RebuildPhoneScreenItems()
@@ -990,23 +1051,6 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
 
     /// <param name="restart">Start the exe again once this one has let go: a newer build that Unisono has put in
     /// place (the running exe is replaced on its next start) then takes over, without a trip to the Start menu.</param>
-    /// <summary>Whether restarting into a downloaded update now would get in the way. It used to wait until
-    /// nothing at all was going on (not controlling, not controlled, no mirrors), which with one mouse driving
-    /// both PCs all day never happened: RS stayed on an old build for hours (2026-12-08). Now it also restarts
-    /// once nobody has touched either PC for a minute (two minutes with mirrors open, as they close), or while
-    /// this session is locked.</summary>
-    private bool UpdateWouldDisturb()
-    {
-        if (Control.MouseButtons != MouseButtons.None) return true;
-        if (_session.LocalLocked) return false;
-        bool mirrors = _session.Mirroring || _mirrorRx.Count > 0;
-        uint idle = Native.IdleMs();
-        bool peerQuiet = !_session.Authenticated || _session.PeerAway || _session.PeerLocked;
-        if (peerQuiet && idle >= (mirrors ? 2 * Session.AwayMs : Session.AwayMs)) return false;
-        bool inUse = _session.Controlling || _session.Controlled || mirrors;
-        return inUse || idle < 5_000;   // nothing linked up: still not mid-typing
-    }
-
     private void Exit(bool restart = false)
     {
         if (_exiting) return;
@@ -1142,13 +1186,13 @@ internal static class TrayIcons
 
     // One icon per (state icon, badge), made once: the tray swaps icons by reference, and a fresh Icon each
     // update would be a call into Explorer every time (see TrayContext.UpdateStatus).
-    private static readonly Dictionary<(Icon, Badge), Icon> _badged = [];
+    private static readonly Dictionary<(Icon, Badge, TrayContext.UpdateState), Icon> _badged = [];
     private static readonly Dictionary<Icon, Color> _accents = [];
 
-    public static Icon WithBadge(Icon plain, Badge badge)
+    public static Icon WithBadge(Icon plain, Badge badge, TrayContext.UpdateState update = TrayContext.UpdateState.None)
     {
-        if (badge == Badge.None || !_accents.TryGetValue(plain, out var accent)) return plain;
-        if (!_badged.TryGetValue((plain, badge), out var icon)) _badged[(plain, badge)] = icon = Make(accent, badge);
+        if ((badge == Badge.None && update == TrayContext.UpdateState.None) || !_accents.TryGetValue(plain, out var accent)) return plain;
+        if (!_badged.TryGetValue((plain, badge, update), out var icon)) _badged[(plain, badge, update)] = icon = Make(accent, badge, update);
         return icon;
     }
 
@@ -1156,7 +1200,7 @@ internal static class TrayIcons
     /// the lower right corner the link (none: Bluetooth).</summary>
     public static Icon Make(Color accent) { var i = Make(accent, Badge.None); _accents[i] = accent; return i; }
 
-    private static Icon Make(Color accent, Badge badge)
+    private static Icon Make(Color accent, Badge badge, TrayContext.UpdateState update = TrayContext.UpdateState.None)
     {
         const int size = 32;
         using var bmp = new Bitmap(size, size);
@@ -1180,6 +1224,24 @@ internal static class TrayIcons
                 else
                 {
                     using var ring = new Pen(Color.White, 3f);
+                    g.DrawEllipse(ring, RectangleF.Inflate(r, -1.5f, -1.5f));
+                }
+            }
+            if (update != TrayContext.UpdateState.None)
+            {
+                // Upper right: a solid green dot = the update is ready on every linked PC; an amber ring = only
+                // on some of them so far.
+                var r = new RectangleF(18, 1, 13, 13);
+                using var rim = new SolidBrush(Color.FromArgb(30, 32, 46));
+                g.FillEllipse(rim, RectangleF.Inflate(r, 1.5f, 1.5f));
+                if (update == TrayContext.UpdateState.All)
+                {
+                    using var dot = new SolidBrush(Color.FromArgb(60, 220, 90));
+                    g.FillEllipse(dot, r);
+                }
+                else
+                {
+                    using var ring = new Pen(Color.FromArgb(255, 180, 40), 3f);
                     g.DrawEllipse(ring, RectangleF.Inflate(r, -1.5f, -1.5f));
                 }
             }
