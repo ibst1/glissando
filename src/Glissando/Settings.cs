@@ -150,6 +150,10 @@ public sealed class Settings
     /// <summary>The screen (Windows' display number) whose edge leads to the phone; 0 = any screen's outer edge on that side.</summary>
     public int PhoneMonitor { get; set; }
 
+    /// <summary>The phone lies at the other PC's screen: PhoneEdge and PhoneMonitor are that PC's edge and display
+    /// number, and that PC tells this one when its cursor goes over (Frame.PhoneCross).</summary>
+    public bool PhoneOnPeer { get; set; }
+
     /// <summary>Print on both sides of the paper: files chosen in the tray menu and those in the print folder itself.</summary>
     public bool PrintTwoSided { get; set; }
 

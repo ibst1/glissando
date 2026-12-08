@@ -31,6 +31,7 @@ public sealed class PhoneLink : IDisposable
     private volatile bool _linked;
     private long _lastRx;
     private Rectangle _enteredFrom;
+    private bool _viaPeer;   // entered from the other PC's screen (FromPeer): _enteredFrom is in its pixels
     private BluetoothLEDevice? _device;
     private GattSession? _session;
     private GattDeviceService? _service;
@@ -54,8 +55,9 @@ public sealed class PhoneLink : IDisposable
         _injector = injector;
         Crossing? Cross(Point p, int dx, int dy)
         {
+            if (_s.PhoneOnPeer) return null;   // it lies at the other PC's screen: that PC says when (FromPeer)
             var c = FindCrossing(_capture.Layout.Mine, _s.PhoneMonitor, _s.PhoneEdge, p, dx, dy, out var from);
-            if (c != null) _enteredFrom = from;
+            if (c != null) { _enteredFrom = from; _viaPeer = false; }
             return c;
         }
         _capture.PhoneCrossing = Cross;
@@ -65,6 +67,23 @@ public sealed class PhoneLink : IDisposable
         _injector.PhoneOutput += OnOutput;
         Current = this;
     }
+
+    /// <summary>The phone lies at the other PC's screen and that PC's cursor went over to it at <paramref name="c"/>:
+    /// drive it from here (<paramref name="driving"/>: this PC was driving the other one), or relay the other PC's
+    /// own mouse to it. False if the phone cannot be driven now or does not lie there.</summary>
+    public bool FromPeer(Crossing c, bool driving)
+    {
+        if (!Authenticated || !_s.PhoneOnPeer) return false;
+        var peer = _capture.Layout.Peer;
+        int i = Array.FindIndex(peer, m => m.Number == _s.PhoneMonitor);
+        if (i < 0) return false;
+        _enteredFrom = peer[i].Bounds;   // the other PC's pixels: the way back lands there
+        _viaPeer = true;
+        return driving ? _capture.SwitchToPhone(c) : _injector.StartPeerRelay(c);
+    }
+
+    /// <summary>What the other PC needs to know: the phone lies at its screen, and can be driven now.</summary>
+    public (bool On, Dir Edge, int Monitor) PeerPlacement() => (_s.PhoneEnabled && _s.PhoneOnPeer && Authenticated, _s.PhoneEdge, _s.PhoneMonitor);
 
     public void Start()
     {
@@ -225,7 +244,8 @@ public sealed class PhoneLink : IDisposable
                 if (f.Payload.Length >= 3 && _capture.RemotePhone)
                 {
                     Log.Info("phone: pointer came back");
-                    _capture.OnPhoneReturn(ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0)));
+                    var back = ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0));
+                    if (_viaPeer) _capture.SwitchToPeer(back); else _capture.OnPhoneReturn(back);
                 }
                 else if (f.Payload.Length >= 3 && _injector.Relaying)
                     _injector.EndRelay(ReturnCrossing(_enteredFrom, _s.PhoneEdge, f.U16(0)));

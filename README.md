@@ -143,7 +143,7 @@ An Android phone (8.0 or later) can sit at an edge of one PC's screens like a sm
 Glissando's own app (`android/`; every push builds it, and the APK is attached to a pre-release named
 `android-0.1.<n>`). On the phone: install the APK, type the same passphrase, grant Bluetooth, and switch the app
 on under Accessibility (a sideloaded app first needs *Allow restricted settings* in its App info, behind the
-three-dot menu). On the PC: Settings, Screens tab, *Add phone*; drag the phone (purple) to the screen edge it lies at and Save. It stays added (Glissando looks for it at every start) until you click *Remove phone* there; there is no phone menu in the tray.
+three-dot menu). On the PC: Settings, Screens tab, *Add phone*; drag the phone (purple) to the screen edge it lies at, beside this PC's screens or the other PC's (both PCs then need this version), and Save. It stays added (Glissando looks for it at every start) until you click *Remove phone* there; there is no phone menu in the tray.
 
 Push the cursor over that edge and a pointer appears on the phone. A click is a tap, holding is a long press,
 press-drag-release is a swipe (replayed on release), the wheel scrolls, right-click and Esc are Back, middle-click

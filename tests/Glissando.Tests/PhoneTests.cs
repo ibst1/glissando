@@ -79,4 +79,24 @@ public class PhoneTests
         Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, left));
         Assert.Equal((Dir.Right, 2), PlacementCanvas.FirstPhonePlace(Two, []));
     }
+
+    [Fact]
+    public void A_phone_can_be_dropped_under_one_of_the_other_PCs_screens()
+    {
+        MonitorRect[] peer = [new(new Rectangle(-1920, 0, 1920, 1080), 2)];   // the other PC's screen 2, left of mine
+        Assert.Equal((Dir.Down, 2, true), PlacementCanvas.NearestPhonePlace(Two, peer, new Point(-960, 1300)));
+        Assert.Equal((Dir.Right, 2, false), PlacementCanvas.NearestPhonePlace(Two, peer, new Point(4700, 700)));
+        // Where the two PCs meet is neither's: dropped right on that seam, it goes to a free edge instead.
+        var seam = PlacementCanvas.NearestPhonePlace(Two, peer, new Point(0, 540));
+        Assert.NotNull(seam);
+        Assert.False(seam!.Value.Edge == Dir.Left && !seam.Value.OnPeer);
+        Assert.False(seam.Value.Edge == Dir.Right && seam.Value.OnPeer);
+    }
+
+    [Fact]
+    public void An_unknown_other_PC_takes_no_phone()
+    {
+        MonitorRect[] unknown = [new(new Rectangle(-1920, 0, 1920, 1080), 0)];
+        Assert.False(PlacementCanvas.NearestPhonePlace(Two, unknown, new Point(-960, 1300))!.Value.OnPeer);
+    }
 }

@@ -20,6 +20,17 @@ public sealed class InputInjector
 
     /// <summary>True while the other PC's input is relayed to the phone.</summary>
     public volatile bool Relaying;
+
+    /// <summary>The relay began at the other PC's own screen (its phone edge, StartPeerRelay): the way back from the
+    /// phone ends control and hands the cursor back to the other PC there.</summary>
+    private bool _relayFromPeer;
+
+    /// <summary>The other PC's phone lies at this edge of my screens (see InputCapture.PeerPhoneCrossing).</summary>
+    public Func<Point, int, int, Crossing?>? PeerPhoneCrossing { get; set; }
+
+    /// <summary>Driven by the other PC, the cursor went over the edge where its phone lies: control ends here and
+    /// the other PC drives its phone (Frame.PhoneCross).</summary>
+    public event Action<Crossing>? PeerPhoneHit;
     /// <summary>The cursor is leaving for the other PC with the left button held through us: the window being
     /// dragged, if any, read before the button is let go (which ends Windows' move loop). Under _gate.</summary>
     public event Action<IntPtr>? LeavingWithDrag;
@@ -311,6 +322,16 @@ public sealed class InputInjector
         {
             // Not back to the other PC: on over to the phone, if one lies at this edge.
             if ((CanRelayToPhone?.Invoke() ?? false) && PhoneCrossing?.Invoke(p, dx, dy) is Crossing toPhone) StartRelay(toPhone);
+            // Or over to the other PC's own phone, lying at this edge: it takes over from here.
+            else if (PeerPhoneCrossing?.Invoke(p, dx, dy) is Crossing toPeerPhone)
+            {
+                _pendX = _pendY = 0;
+                ReleaseAll();
+                _returnArmed = false;
+                SetActive(false);
+                Log.Info($"over the edge to the other PC's phone: {toPeerPhone.Dir} at {toPeerPhone.Target.X * 100 / 65535}% along it");
+                PeerPhoneHit?.Invoke(toPeerPhone);
+            }
             return;
         }
         _pendX = _pendY = 0;   // the rest of this movement belongs to the other PC now
@@ -322,8 +343,29 @@ public sealed class InputInjector
         ReturnEdgeHit?.Invoke(back);
     }
 
+    /// <summary>The other PC's own mouse went over its edge to this PC's phone: be controlled, and relay all of it
+    /// to the phone from the start. False if the phone cannot be driven now.</summary>
+    public bool StartPeerRelay(Crossing toPhone)
+    {
+        lock (_gate)
+        {
+            if (!(CanRelayToPhone?.Invoke() ?? false)) return false;
+            if (Relaying) StopRelay();
+            ReleaseAll();
+            _pendX = _pendY = 0;
+            LastInputTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            _screen = Layout.MyVirtualScreen();
+            _returnArmed = false;
+            SetActive(true);
+            StartRelay(toPhone);
+            _relayFromPeer = true;
+            return true;
+        }
+    }
+
     private void StartRelay(Crossing toPhone)
     {
+        _relayFromPeer = false;
         _pendX = _pendY = 0;
         // What the other PC holds goes up here; the phone gets its own presses from now on.
         ReleaseAll();
@@ -338,6 +380,7 @@ public sealed class InputInjector
     {
         if (!Relaying) return;
         Relaying = false;
+        _relayFromPeer = false;
         PhoneOutput?.Invoke(Frame.Leave());
         Log.Info("no longer relaying to the phone");
         StateChanged?.Invoke();
@@ -352,6 +395,18 @@ public sealed class InputInjector
             if (!Relaying) return;
             Relaying = false;
             _pendX = _pendY = 0;
+            if (_relayFromPeer)
+            {
+                // The phone lies at the other PC's screen: back there, in its pixels, and control ends here.
+                _relayFromPeer = false;
+                ReleaseAll();
+                _returnArmed = false;
+                SetActive(false);
+                Log.Info("the phone's pointer came back: handing the cursor back to the other PC");
+                if (back is Crossing home) ReturnEdgeHit?.Invoke(home);
+                StateChanged?.Invoke();
+                return;
+            }
             if (back is Crossing c)
             {
                 _screen = Layout.MyVirtualScreen();

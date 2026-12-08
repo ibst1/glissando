@@ -820,6 +820,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _settings.MirrorFrameColor = working.MirrorFrameColor;
         bool phoneChanged = working.PhoneEnabled != _settings.PhoneEnabled;
         _settings.PhoneEnabled = working.PhoneEnabled;   // added or removed on the Screens tab, and nowhere else
+        _settings.PhoneOnPeer = working.PhoneOnPeer;     // at the other PC's screen; ApplySettings tells that PC
         _settings.PhoneEdge = working.PhoneEdge;      // dragged on the Screens tab
         _settings.PhoneMonitor = working.PhoneMonitor;
         _settings.Placements = working.Placements;
@@ -851,10 +852,23 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
         _phone = null;
         _capture.CanEnterPhone = null;
         _injector.CanRelayToPhone = null;
-        if (!_settings.PhoneEnabled) return;
+        _session.PhonePlacement = null;
+        _session.PeerPhoneReached = null;
+        if (!_settings.PhoneEnabled) { _session.SendPhonePlace(); return; }
         var phone = _phone = new Phone.PhoneLink(_settings, _capture, _injector);
         _capture.CanEnterPhone = () => phone.Authenticated && !_session.Locked && !_session.LocalLocked && !_session.Controlled;
         _injector.CanRelayToPhone = () => phone.Authenticated && !_session.LocalLocked;
+        _session.PhonePlacement = phone.PeerPlacement;
+        _session.PeerPhoneReached = (c, driving) => !_session.LocalLocked && phone.FromPeer(c, driving);
+        // Linked or lost: the other PC learns whether its edge leads to the phone now.
+        bool wasOn = false;
+        phone.StateChanged += () =>
+        {
+            bool on = phone.PeerPlacement().On;
+            if (on == wasOn) return;
+            wasOn = on;
+            _session.SendPhonePlace();
+        };
         phone.Start();
     }
 

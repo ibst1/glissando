@@ -49,6 +49,9 @@ public enum FrameType : byte
     MirrorDropped = 39,  // id(1) home(1): viewer -> source: the carried viewer was dropped (0), or dragged back over the edge to the source PC (1)
     FileCutDone = 40,    // batch(u32): files cut on the receiver of this frame were pasted on the sender's PC: recycle the originals
     MirrorHotkey = 37,   // empty: Win+Alt+M was pressed with the keyboard on this PC; mirror (or stop mirroring) its active window
+    // A phone linked to one PC but lying at an edge of the other PC's screens (placed on the Screens tab).
+    PhonePlace = 50,     // on(1) edge(1) monitor(i32): phone PC -> other PC: the phone lies at that edge of the receiver's screen (its display number); on=0: none, or not linked now
+    PhoneCross = 51,     // along(i32, 0..65535) 0(i32) dir(1), as Enter: other PC -> phone PC: its cursor went over that edge to the phone (driven by the phone PC, or by its own mouse: then this starts the phone PC relaying it)
     // The phone link (Phone/PhoneLink.cs, android/): its own BLE service and channel, never sent to the other PC.
     // From 60 on, clear of the PC-to-PC frames still being added (FileCutDone = 40 on feat/send-files).
     PhoneHello = 60,     // version(1)=1 nonce(16) [from the phone: width(u16) height(u16)] name(UTF-8); answered with HelloAck
@@ -173,6 +176,16 @@ public readonly record struct Frame(FrameType Type, byte[] Payload)
 
     public static Frame Enter(Crossing c) => CrossingFrame(FrameType.Enter, c);
     public static Frame ReturnEdge(Crossing c) => CrossingFrame(FrameType.ReturnEdge, c);
+    public static Frame PhoneCross(Crossing c) => CrossingFrame(FrameType.PhoneCross, c);
+
+    public static Frame PhonePlace(bool on, Dir edge, int monitor)
+    {
+        var p = new byte[6];
+        p[0] = on ? (byte)1 : (byte)0;
+        p[1] = (byte)edge;
+        BinaryPrimitives.WriteInt32LittleEndian(p.AsSpan(2), monitor);
+        return new(FrameType.PhonePlace, p);
+    }
 
     private static Frame CrossingFrame(FrameType t, Crossing c)
     {
