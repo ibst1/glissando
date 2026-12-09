@@ -73,7 +73,7 @@ internal sealed class MirrorTarget
     private bool Place(int x, int y, bool raise, bool slide = true)
     {
         if (!IsWindow(_hwnd)) return false;
-        if (raise) Raise();
+        if (raise && !Raise()) return false;
         // The cursor is moved here for hover to work in the mirror, but over a window hidden on this PC it is
         // a pointer wandering across nothing (2026-10-05): hide it too, as if it had moved over with the window.
         // It comes back when the window shows again (WindowHider) or this PC's own mouse moves (Session).
@@ -225,11 +225,16 @@ internal sealed class MirrorTarget
     private const uint SMTO_ABORTIFHUNG = 0x2;
     [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, uint flags, uint timeoutMs, out IntPtr result);
 
-    private void Raise()
+    /// <summary>Bring the source window forward for a click or key. False only when it is on another virtual
+    /// desktop and could not be moved here: then the input is dropped rather than switch this PC's desktop or
+    /// land in whatever window is in front.</summary>
+    private bool Raise()
     {
+        if (!VirtualDesktop.BringHere(_hwnd)) return false;
         if (IsIconic(_hwnd)) ShowWindow(_hwnd, SW_RESTORE);
         if (!ForceForeground(_hwnd))
             Log.Warn($"mirror: could not bring the source window to the front (foreground stays \"{WindowCapture.Title(GetForegroundWindow())}\")");
+        return true;
     }
 
     /// <summary>Make a window the foreground window from this background process; false if Windows refused.</summary>
@@ -237,6 +242,8 @@ internal sealed class MirrorTarget
     {
         IntPtr fg = GetForegroundWindow();
         if (fg == hwnd) return true;
+        // Never across virtual desktops: Windows would switch this PC to the window's desktop (2026-12-08).
+        if (!VirtualDesktop.BringHere(hwnd)) return false;
         // Windows refuses a background process the foreground: SetForegroundWindow from here merely flashed
         // the taskbar, the window stayed buried behind whatever was in front on this PC, and the viewer's
         // clicks landed on THAT window while its picture never changed -- the "frozen mirror" (2026-09-12).
@@ -301,7 +308,7 @@ internal sealed class MirrorTarget
     private void Key(ushort vk, ushort scan, bool up, bool ext)
     {
         if (!IsWindow(_hwnd)) return;
-        if (!up) Raise();
+        if (!up && !Raise()) return;
         ext = Native.TrackedExt(vk, ext);
         var key = (vk, scan, ext);
         if (up) _keysDown.Remove(key); else _keysDown.Add(key);
