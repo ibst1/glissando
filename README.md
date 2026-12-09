@@ -321,18 +321,20 @@ so the two PCs cannot feed each other in a loop.
 ## Build
 
 Needs the .NET 8 SDK. `build.ps1` publishes a self-contained single-file exe
-to `%USERPROFILE%\Program\Glissando` and `dist\`:
+next to `build.ps1` (the Glissando folder in Unisono's "C-program" pair, on
+LU `Program\Glissando`, on RS `C-program\Glissando`) and to `dist\`:
 
 ```powershell
 .\build.ps1
 ```
 
-**Run the copy in `%USERPROFILE%\Program\Glissando`, never the one in `dist\`.**
-`dist\` exists to carry the exe to the other PC through OneDrive; copy it out
-of there into that PC's `Program\Glissando` and start it from there. A running
-exe locks its file, so a Glissando started from the synced `dist\` copy stops
-OneDrive from ever replacing it -- that PC silently stays on an old build while
-`dist\` on the building PC moves on (RS sat on 0.3.45 for a day that way). At
+**Run the copy next to `build.ps1`, never the one in `dist\`.** Unisono
+carries it to the other PC, and replaces a running exe there for its next
+start. (Until 2026-11-11 the build went to `%USERPROFILE%\Program\Glissando`,
+which on RS is outside the synced folder, so LU stayed on 0.3.125 while RS ran
+0.3.128.) A running exe locks its file, so a Glissando started from the synced
+`dist\` copy can keep the sync from replacing it -- that PC silently stays on an
+old build (RS sat on 0.3.45 for a day that way). At
 every start Glissando re-points its own autostart entry to the exe actually
 running, so ticking "Start with Windows" once from the right copy is enough.
 Both PCs must run the same build; the handshake says so when they do not.
