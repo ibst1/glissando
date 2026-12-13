@@ -86,3 +86,25 @@ def guess_layout(path: str = "/etc/default/keyboard") -> str:
     except OSError:
         pass
     return "us"
+
+
+# Preferred virtual key for a Linux key where several virtual keys name it (VK_SHIFT and VK_LSHIFT, ...).
+_PREFER = {"LEFTSHIFT": 0xA0, "LEFTCTRL": 0xA2, "LEFTALT": 0xA4}
+
+
+def vk_for(code: int, layout: str = "se") -> int | None:
+    """The Windows virtual key a PC with the given keyboard layout has on this physical Linux key: the inverse of
+    linux_key, for driving a PC from this machine's keyboard."""
+    names = {v: k for k, v in KEY.items()}
+    name = names.get(code)
+    if name is None:
+        return None
+    if name in _PREFER:
+        return _PREFER[name]
+    for vk, n in _OEM.get(layout, _OEM["us"]).items():
+        if n == name:
+            return vk
+    for vk, n in _COMMON.items():
+        if n == name:
+            return vk
+    return None

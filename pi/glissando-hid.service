@@ -1,0 +1,16 @@
+[Unit]
+Description=Glissando keyboard and mouse sharing (this machine drives a computer beside it over Bluetooth)
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/bin/python3 -m glissando_pi.hid --config /etc/glissando-hid.conf
+# "systemctl reload glissando-hid" opens pairing for three minutes
+ExecReload=/bin/kill -USR1 $MAINPID
+WorkingDirectory=/opt/glissando-pi
+Environment=PYTHONPATH=/opt/glissando-pi
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
