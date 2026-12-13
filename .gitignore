@@ -12,3 +12,8 @@ dist/
 /Glissando.prev.exe
 /*.pdb
 /*.dll
+
+# Mac app
+mac/.build/
+mac/build/
+mac/.swiftpm/
