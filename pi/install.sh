@@ -1,7 +1,10 @@
 #!/bin/sh
 # Installs glissando-pi as a system service. Run on the Raspberry Pi (or any Debian-based Linux) from this folder:
-#     sudo ./install.sh
+#     sudo ./install.sh          this machine as one more screen of a Glissando PC
+#     sudo ./install.sh hid      this machine's mouse and keyboard also drive a computer beside it (a Chromebook,
+#                                a Mac, a PC, a tablet) that it reaches as a Bluetooth keyboard and mouse
 set -e
+mode=${1:-screen}
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo ./install.sh"; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -17,6 +20,33 @@ modprobe uinput || true
 mkdir -p /opt/glissando-pi
 rm -rf /opt/glissando-pi/glissando_pi
 cp -r "$here/glissando_pi" /opt/glissando-pi/
+
+if [ "$mode" = hid ]; then
+    if [ ! -f /etc/glissando-hid.conf ]; then
+        cat > /etc/glissando-hid.conf <<CONF
+# glissando-hid settings. After a change: sudo systemctl restart glissando-hid
+side = right            # where the other computer stands, seen from this screen: left right up down
+other_width = 1920      # the other computer's screen as it shows it (Chromebook: Settings, Device,
+other_height = 1080     #   Displays, Display size "looks like")
+# pointer = absolute    # relative if the pointer does not move on the other computer (then pair again)
+# speed = 1.0           # this machine's pointer speed
+# other_speed = 1.0     # the pointer speed on the other computer
+# accel = 1.0           # pointer acceleration, 0 for none
+# switch_key = scrolllock
+# name = $(hostname)
+CONF
+    fi
+    cp "$here/glissando-hid.service" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable glissando-hid
+    systemctl restart glissando-hid
+    sleep 3
+    systemctl --no-pager status glissando-hid | head -15
+    echo
+    echo "Done. Now pair: on the other computer open Bluetooth settings and add '$(hostname)'."
+    echo "Settings: /etc/glissando-hid.conf   Log: journalctl -u glissando-hid -f"
+    exit 0
+fi
 
 if [ ! -f /etc/glissando-pi.conf ]; then
     printf "Passphrase (the one shown in Glissando's settings on the PC): "

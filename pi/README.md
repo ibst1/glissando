@@ -1,4 +1,4 @@
-# glissando-pi: a Linux machine as one more screen
+# glissando-pi: a Linux machine as one more screen, or driving another computer
 
 Makes a Raspberry Pi (any model with Bluetooth LE: 3, 4, 5, 400, 500, Zero W, Zero 2 W) or any other Linux
 machine with BlueZ into one more screen of a Glissando PC, the same way the Android app does: slide the PC's
@@ -43,6 +43,41 @@ same layout as the PC (`sudo raspi-config`, Localisation Options, Keyboard).
 Display 2 is portrait, 720x1280, until it is turned) reports the unrotated size, so set `width` and
 `height` to the size the desktop shows. With a touchscreen and an HDMI screen together, the size is the two
 side by side; set it by hand if they are arranged otherwise.
+
+## Driving a computer beside it (a Chromebook, a Mac, a PC, a tablet)
+
+The other way round, with no Glissando PC at all: this machine's own mouse and keyboard also drive a computer
+standing beside it, which it reaches as an ordinary Bluetooth keyboard and mouse. Nothing is installed on that
+computer, so it works on a Chromebook (ARM or Intel), where no program can catch the mouse at the screen edge,
+and it starts with it: ChromeOS reconnects a paired keyboard and mouse by itself after every start and wake.
+
+    sudo ./install.sh hid
+
+Then, on the other computer, open the Bluetooth settings and pair with the Pi (it shows under its host name)
+like any keyboard. Set `side` in `/etc/glissando-hid.conf` to where that computer stands, and `other_width`,
+`other_height` to its screen size as it shows it (on a Chromebook: Settings, Device, Displays, *Display size*),
+then `sudo systemctl restart glissando-hid`.
+
+Slide the pointer through that edge and it carries on on the other computer at the matching point; the
+keyboard follows. Back through the same edge returns to this machine. Scroll Lock jumps either way
+(`switch_key`). The edge is not crossed while a mouse button is held. Keys travel as physical keys: give
+both computers the same keyboard layout.
+
+The service takes over this machine's mice and moves its pointer itself, so it always knows where the pointer
+is (`speed` and `accel` set how it feels). Touchscreens are left alone.
+
+Only one computer can pair, and only while pairing is open: until the first one has paired, and for three
+minutes after `sudo systemctl reload glissando-hid` (for pairing a new one, or the same after it forgot the
+Pi). Outside that window the Pi is not discoverable and refuses pairing, so nobody nearby can pair with it and
+read what is typed.
+
+**Pointer kind.** By default the pointer is absolute (like a virtual machine's tablet), which makes it come and
+go exactly at the edge. If the pointer does not move on the other computer, set `pointer = relative`, remove the
+Pi in that computer's Bluetooth settings and pair again (it keeps the first pairing's description of the
+device). With a relative pointer, turn off mouse acceleration on the other computer, so the Pi's estimate of
+where its pointer is stays right.
+
+This mode and the screen mode above are separate services; a machine can run either or both.
 
 ## Tests
 
