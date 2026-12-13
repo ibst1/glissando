@@ -44,40 +44,52 @@ Display 2 is portrait, 720x1280, until it is turned) reports the unrotated size,
 `height` to the size the desktop shows. With a touchscreen and an HDMI screen together, the size is the two
 side by side; set it by hand if they are arranged otherwise.
 
-## Driving a computer beside it (a Chromebook, a Mac, a PC, a tablet)
+## Sharing the mouse and keyboard with a Chromebook and a Windows PC
 
-The other way round, with no Glissando PC at all: this machine's own mouse and keyboard also drive a computer
-standing beside it, which it reaches as an ordinary Bluetooth keyboard and mouse. Nothing is installed on that
-computer, so it works on a Chromebook (ARM or Intel), where no program can catch the mouse at the screen edge,
-and it starts with it: ChromeOS reconnects a paired keyboard and mouse by itself after every start and wake.
+`glissando-hid` lets this machine's own mouse and keyboard drive the computers beside it, and lets a Windows
+PC's mouse carry on through it. For example a Windows PC, the Pi and a Chromebook side by side:
+
+- **The Chromebook** (or a Mac, a tablet) is reached as an ordinary Bluetooth keyboard and mouse. Nothing is
+  installed on it, so it works on an ARM Chromebook too, and it starts with it: ChromeOS reconnects a paired
+  keyboard and mouse by itself after every start and wake.
+- **The Windows PC** drives the Pi as one more screen, as above, and its pointer carries on through the Pi to the
+  Chromebook and back. And the Pi's own mouse drives the PC, once *Other Glissando PCs may add this PC as a
+  screen* is ticked on the PC (Settings, More PCs). Nothing else changes on the PC.
+
+Without a passphrase only the Pi and the Bluetooth computer take part.
 
     sudo ./install.sh hid
 
-Then, on the other computer, open the Bluetooth settings and pair with the Pi (it shows under its host name)
-like any keyboard. Set `side` in `/etc/glissando-hid.conf` to where that computer stands, and `other_width`,
-`other_height` to its screen size as it shows it (on a Chromebook: Settings, Device, Displays, *Display size*),
-then `sudo systemctl restart glissando-hid`.
+It asks for the passphrase (or takes it from `/etc/glissando-pi.conf`) and replaces the plain screen service,
+which it includes. Then:
 
-Slide the pointer through that edge and it carries on on the other computer at the matching point; the
-keyboard follows. Back through the same edge returns to this machine. Scroll Lock jumps either way
-(`switch_key`). The edge is not crossed while a mouse button is held. Keys travel as physical keys: give
-both computers the same keyboard layout.
+1. On the Chromebook, open the Bluetooth settings and pair with the Pi (it shows under its host name) like any
+   keyboard.
+2. On the PC, place the Pi on the Screens tab as before (*Add phone, Pi or PC*), and tick *Other Glissando PCs may
+   add this PC as a screen*.
+3. In `/etc/glissando-hid.conf`, set `other_width` and `other_height` to the Chromebook's screen size as it shows
+   it (Settings, Device, Displays, *Display size*), then `sudo systemctl restart glissando-hid`.
 
-The service takes over this machine's mice and moves its pointer itself, so it always knows where the pointer
-is (`speed` and `accel` set how it feels). Touchscreens are left alone.
+**Where things stand.** The Pi learns which side the PC is on from where the PC's Screens tab places the Pi, the
+first time the PC's pointer comes over, so moving the Pi's box there moves it here too. The Chromebook goes on
+the opposite side of the Pi, unless `side` says otherwise; `pc_side` fixes the PC's side by hand.
 
-Only one computer can pair, and only while pairing is open: until the first one has paired, and for three
-minutes after `sudo systemctl reload glissando-hid` (for pairing a new one, or the same after it forgot the
-Pi). Outside that window the Pi is not discoverable and refuses pairing, so nobody nearby can pair with it and
-read what is typed.
+Slide the pointer through an edge and it carries on on the computer there at the matching point; the keyboard
+follows. Back through the same edge returns. Scroll Lock jumps between the Pi and the next computer
+(`switch_key`), also when something went wrong. The edge is not crossed while a mouse button is held. Keys
+travel as physical keys: give all the computers the same keyboard layout.
 
-**Pointer kind.** By default the pointer is absolute (like a virtual machine's tablet), which makes it come and
-go exactly at the edge. If the pointer does not move on the other computer, set `pointer = relative`, remove the
-Pi in that computer's Bluetooth settings and pair again (it keeps the first pairing's description of the
-device). With a relative pointer, turn off mouse acceleration on the other computer, so the Pi's estimate of
-where its pointer is stays right.
+The service takes over the Pi's mice and moves its pointer itself, so it always knows where the pointer is
+(`speed` and `accel` set how it feels). Touchscreens are left alone.
 
-This mode and the screen mode above are separate services; a machine can run either or both.
+Only one computer can pair as the Bluetooth computer, and only while pairing is open: until the first one has
+paired, and for three minutes after `sudo systemctl reload glissando-hid`. Outside that window the Pi is not
+discoverable and refuses pairing, so nobody nearby can pair with it and read what is typed.
+
+**Pointer kind.** By default the Chromebook gets an absolute pointer (like a virtual machine's tablet), which
+makes it come and go exactly at the edge. If the pointer does not move there, set `pointer = relative`, remove
+the Pi in the Chromebook's Bluetooth settings and pair again. With a relative pointer, turn off mouse
+acceleration on the Chromebook, so the Pi's estimate of where its pointer is stays right.
 
 ## Tests
 

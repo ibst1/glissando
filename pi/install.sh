@@ -23,19 +23,30 @@ cp -r "$here/glissando_pi" /opt/glissando-pi/
 
 if [ "$mode" = hid ]; then
     if [ ! -f /etc/glissando-hid.conf ]; then
+        pass=$(sed -n 's/^passphrase *= *//p' /etc/glissando-pi.conf 2>/dev/null | head -1)
+        if [ -z "$pass" ]; then
+            printf "Passphrase of your Glissando PCs (Enter if no Windows PC takes part): "
+            read -r pass
+        fi
         cat > /etc/glissando-hid.conf <<CONF
 # glissando-hid settings. After a change: sudo systemctl restart glissando-hid
-side = right            # where the other computer stands, seen from this screen: left right up down
-other_width = 1920      # the other computer's screen as it shows it (Chromebook: Settings, Device,
-other_height = 1080     #   Displays, Display size "looks like")
+passphrase = $pass
+# side = right          # where the Bluetooth computer (Chromebook) stands: left right up down
+#                       #   (default: opposite the PC, else right)
+# pc_side = left        # where the PC stands (default: learnt from the PC's Screens tab)
+other_width = 1920      # the Bluetooth computer's screen as it shows it (Chromebook: Settings,
+other_height = 1080     #   Device, Displays, Display size "looks like")
 # pointer = absolute    # relative if the pointer does not move on the other computer (then pair again)
 # speed = 1.0           # this machine's pointer speed
-# other_speed = 1.0     # the pointer speed on the other computer
+# other_speed = 1.0     # the pointer speed on the Bluetooth computer
 # accel = 1.0           # pointer acceleration, 0 for none
 # switch_key = scrolllock
 # name = $(hostname)
 CONF
+        chmod 600 /etc/glissando-hid.conf
     fi
+    # glissando-hid includes the screen satellite: the two must not both offer it.
+    systemctl disable --now glissando-pi 2>/dev/null || true
     cp "$here/glissando-hid.service" /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable glissando-hid

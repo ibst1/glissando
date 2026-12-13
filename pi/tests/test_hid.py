@@ -5,7 +5,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from glissando_pi import hidreport as hr  # noqa: E402
-from glissando_pi.kvm import LEFT, RIGHT, UP, Switch  # noqa: E402
+from glissando_pi.kvm import LEFT, RIGHT, UP, HidTarget, Switch  # noqa: E402
 
 BTN_LEFT = 0x110
 KEY_A, KEY_LEFTSHIFT, KEY_SCROLLLOCK = 30, 42, 70
@@ -18,6 +18,7 @@ class Local:
     def move_to(self, x, y): self.events.append(("move", x, y))
     def button(self, code, down): self.events.append(("button", code, down))
     def wheel(self, n, horizontal): self.events.append(("wheel", n, horizontal))
+    def key(self, code, down): self.events.append(("key", code, down))
 
 
 class Rig:
@@ -25,10 +26,16 @@ class Rig:
         self.local = Local()
         self.sent = []
         self.grabs = []
-        self.sw = Switch(self.local, lambda rid, r: self.sent.append((rid, r)), self.grabs.append,
-                         size=(1000, 500), other=(2000, 1000), side=side, absolute=absolute, gain=0.0,
-                         status=lambda s: None)
-        self.sw.set_connected(True)
+        self.up = True
+        self.sw = Switch(self.local, self.grabs.append, size=(1000, 500), gain=0.0, status=lambda s: None)
+        self.bt = HidTarget(lambda rid, r: self.sent.append((rid, r)), other=(2000, 1000), absolute=absolute,
+                            gain=0.0, is_connected=lambda: self.up)
+        self.sw.place(side, self.bt)
+
+    def set_connected(self, up):
+        self.up = up
+        if not up:
+            self.sw.target_lost(self.bt)
 
     def pointer(self):
         rs = [r for rid, r in self.sent if rid == hr.POINTER_ID]
@@ -86,7 +93,7 @@ def test_no_crossing_while_dragging_or_unconnected():
     r.sw.motion(800, 0)
     assert not r.sw.away
     r.sw.button(BTN_LEFT, False)
-    r.sw.set_connected(False)
+    r.set_connected(False)
     r.sw.motion(800, 0)
     assert not r.sw.away
 
@@ -112,7 +119,7 @@ def test_switch_key_toggles():
 def test_disconnect_brings_it_back():
     r = Rig()
     r.sw.motion(600, 0)
-    r.sw.set_connected(False)
+    r.set_connected(False)
     assert not r.sw.away and r.grabs[-1] is False
 
 

@@ -37,6 +37,7 @@ def read_config(path: str) -> dict[str, str]:
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
+                v = v.split(" #", 1)[0].split("\t#", 1)[0]     # a comment after the value
                 cfg[k.strip().lower()] = v.strip().strip('"')
     except FileNotFoundError:
         pass
