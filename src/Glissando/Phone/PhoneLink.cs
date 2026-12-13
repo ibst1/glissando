@@ -47,6 +47,12 @@ public sealed class PhoneLink : IDisposable
     /// <summary>The settings entry this link drives, once the hub has matched it (null until then).</summary>
     public SatelliteScreen? Entry { get; set; }
 
+    /// <summary>What a Linux satellite last said about the computer beyond it (PhoneLayoutState).</summary>
+    public bool BeyondConnected { get; private set; }
+    public bool BeyondPairing { get; private set; }
+    public bool BeyondPaired { get; private set; }
+    public bool SpeaksLayout { get; private set; }
+
     public PhoneLink(SatelliteHub hub, ulong address, byte[] key, Crypto baseSealer)
     {
         _hub = hub;
@@ -219,6 +225,16 @@ public sealed class PhoneLink : IDisposable
             case FrameType.PhoneMirrorState:
                 if (Authenticated) _hub.OnMirrorState(this, f.Payload);
                 break;
+            case FrameType.PhoneLayoutState:
+                if (Authenticated && f.Payload.Length >= 1)
+                {
+                    SpeaksLayout = true;
+                    BeyondConnected = (f.Payload[0] & 1) != 0;
+                    BeyondPairing = (f.Payload[0] & 2) != 0;
+                    BeyondPaired = (f.Payload[0] & 4) != 0;
+                    _hub.OnLayoutState(this);
+                }
+                break;
         }
     }
 
@@ -260,6 +276,17 @@ public sealed class PhoneLink : IDisposable
         _nonce.CopyTo(p, 1);
         name.CopyTo(p, 17);
         Send(new Frame(FrameType.PhoneHello, p));
+    }
+
+    /// <summary>Tells a Linux satellite where things stand around it (PhoneLayout): the side it has toward this PC
+    /// and where the computer beyond it is, if any. A phone ignores it.</summary>
+    public void SendLayout(bool pairNow = false)
+    {
+        if (Entry is not { } e) return;
+        byte pcSide = e.OnPeer ? (byte)255 : (byte)(e.Edge switch { Dir.Left => Dir.Right, Dir.Right => Dir.Left, Dir.Up => Dir.Down, _ => Dir.Up });
+        byte beyond = e.Beyond is { } b ? (byte)b : (byte)255;
+        byte flags = (byte)((e.BeyondPlainPointer ? 1 : 0) | (pairNow ? 2 : 0));
+        Send(new Frame(FrameType.PhoneLayout, [pcSide, beyond, flags]));
     }
 
     /// <summary>A frame about the phone's screen (PhoneMirror), over Bluetooth.</summary>

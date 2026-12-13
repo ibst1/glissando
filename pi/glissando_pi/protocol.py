@@ -18,6 +18,8 @@ PHONE_HELLO = 60    # version(1) nonce(16) [satellite: width(u16) height(u16)] n
 PHONE_ENTER = 61    # along(u16: 0..65535 along the edge) dir(1: the PC cursor's travel direction)
 PHONE_RETURN = 62   # along(u16) dir(1: the travel direction back toward the PC)
 PHONE_KEY = 63      # vk(u16) flags(1: bit0 up, bit1 ctrl, bit2 alt, bit3 shift, bit4 win) text(UTF-8)
+PHONE_LAYOUT = 74   # PC->satellite: pcSide(1: dir, 255 unknown) beyond(1: dir, 255 none) flags(1: bit0 plain pointer, bit1 pair now)
+PHONE_LAYOUT_STATE = 75  # satellite->PC: flags(1: bit0 the computer beyond is connected, bit1 pairing open, bit2 one is paired)
 
 # Travel directions, as Glissando's Dir enum.
 LEFT, RIGHT, UP, DOWN = 0, 1, 2, 3

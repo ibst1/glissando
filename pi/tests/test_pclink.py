@@ -201,3 +201,16 @@ def test_pc_going_quiet_brings_the_chromebook_pointer_back():
     r.t += 3
     r.sat.tick()
     assert r.sw.away is None and r.sw.source == "local"
+
+
+def test_layout_from_the_screens_tab_and_state_back():
+    r = ChainRig()
+    got = []
+    r.sat.on_layout = lambda *a: got.append(a)
+    r.frame(p.PHONE_LAYOUT, bytes([p.LEFT, p.RIGHT, 0b11]))
+    assert got == [(LEFT, RIGHT, True, True)]
+    r.frame(p.PHONE_LAYOUT, bytes([255, 255, 0]))
+    assert got[-1] == (None, None, False, False)
+    r.sat.send_layout_state(True, False, True)
+    plain = r.pc_link.open(r.out[-1])
+    assert plain == bytes([p.PHONE_LAYOUT_STATE, 0b101])

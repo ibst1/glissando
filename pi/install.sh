@@ -31,11 +31,11 @@ if [ "$mode" = hid ]; then
         cat > /etc/glissando-hid.conf <<CONF
 # glissando-hid settings. After a change: sudo systemctl restart glissando-hid
 passphrase = $pass
+# Nothing here needs changing when a Glissando PC takes part: place this machine and the Bluetooth
+# computer beyond it on the PC's Screens tab. Without a PC, these say where things stand:
 # side = right          # where the Bluetooth computer (Chromebook) stands: left right up down
-#                       #   (default: opposite the PC, else right)
-# pc_side = left        # where the PC stands (default: learnt from the PC's Screens tab)
-other_width = 1920      # the Bluetooth computer's screen as it shows it (Chromebook: Settings,
-other_height = 1080     #   Device, Displays, Display size "looks like")
+# other_width = 1920    # the Bluetooth computer's screen size (only the pointer speed depends on it)
+# other_height = 1080
 # pointer = absolute    # relative if the pointer does not move on the other computer (then pair again)
 # speed = 1.0           # this machine's pointer speed
 # other_speed = 1.0     # the pointer speed on the Bluetooth computer

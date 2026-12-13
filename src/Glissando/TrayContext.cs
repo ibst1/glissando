@@ -895,6 +895,7 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             Log.Info($"satellites changed on the Screens tab: {_settings.Satellites.Count} now");
             StartPhone();
         }
+        else _phone?.SendLayouts();   // a satellite moved, or the computer beyond one: it hears where things stand now
     }
 
     /// <summary>The dialog's satellites into the live settings: where each lies from the dialog, and the id and name
@@ -910,6 +911,8 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
             l.Edge = w.Edge;
             l.Monitor = w.Monitor;
             l.OnPeer = w.OnPeer;
+            l.Beyond = w.Beyond;
+            l.BeyondPlainPointer = w.BeyondPlainPointer;
             return l;
         }).ToList();
         bool changed = merged.Count != live.Count || merged.Any(m => !live.Contains(m));

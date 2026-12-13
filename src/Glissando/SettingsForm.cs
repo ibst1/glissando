@@ -48,6 +48,13 @@ internal sealed class PlacementCanvas : Control
     /// <summary>Whether a satellite is linked now, and its name as it gives it.</summary>
     public Func<SatelliteScreen, (bool Linked, string Name)>? SatelliteState { get; set; }
 
+    /// <summary>What a Linux satellite says about the computer beyond it: connected, pairing open, one paired, and
+    /// whether the satellite speaks of it at all (glissando-hid).</summary>
+    public Func<SatelliteScreen, (bool Connected, bool Pairing, bool Paired, bool Speaks)>? BeyondState { get; set; }
+
+    /// <summary>Pair now: the satellite opens pairing for a computer beyond it for three minutes.</summary>
+    public Action<SatelliteScreen>? PairBeyond { get; set; }
+
     /// <summary>A satellite was added, moved or removed on the canvas.</summary>
     public event Action? SatellitesChanged;
 
@@ -61,7 +68,7 @@ internal sealed class PlacementCanvas : Control
         set { _origin = value; Invalidate(); }
     }
 
-    private enum DragKind { None, PeerAll, PeerOne, MineOne, MineAll, Phone }
+    private enum DragKind { None, PeerAll, PeerOne, MineOne, MineAll, Phone, Beyond }
     private Point _phoneDragCenter;   // world pixels, while a satellite is dragged
     private SatelliteScreen? _phoneDragged;
     private DragKind _drag;
@@ -107,7 +114,11 @@ internal sealed class PlacementCanvas : Control
         var layout = Current;
         var union = Rectangle.Union(layout.MyWorldBounds, layout.PeerBounds);
         if (union.IsEmpty) union = new Rectangle(0, 0, 1920, 1080);
-        foreach (var (_, phoneBox) in PhoneBoxes(layout.MineInWorld(), layout.PeerInMine())) union = Rectangle.Union(union, phoneBox);
+        foreach (var (entry, phoneBox) in PhoneBoxes(layout.MineInWorld(), layout.PeerInMine()))
+        {
+            union = Rectangle.Union(union, phoneBox);
+            if (entry.Beyond is { } side) union = Rectangle.Union(union, BeyondBox(phoneBox, side));
+        }
         float legend = Compact ? 4 : 20, hint = Compact ? 4 : 18;
         // A little air only: 18% on every side left the screens three quarters of the width. Dragging needs no room
         // beyond them, since the view is frozen and the mouse captured while it lasts.
@@ -220,6 +231,36 @@ internal sealed class PlacementCanvas : Control
         var target = new Point(c.X + (int)(dx / len * far), c.Y + (int)(dy / len * far));
         return NearestFreeEdge(mine, target, peer);
     }
+
+    /// <summary>The computer beyond a satellite (reached by it over Bluetooth) drawn as a box the satellite's size,
+    /// flush against <paramref name="side"/> of the satellite's box.</summary>
+    internal static Rectangle BeyondBox(Rectangle sat, Dir side)
+    {
+        int gap = Math.Max(sat.Width, sat.Height) / 20;
+        return side switch
+        {
+            Dir.Right => new Rectangle(sat.Right + gap, sat.Y, sat.Width, sat.Height),
+            Dir.Left => new Rectangle(sat.X - gap - sat.Width, sat.Y, sat.Width, sat.Height),
+            Dir.Up => new Rectangle(sat.X, sat.Y - gap - sat.Height, sat.Width, sat.Height),
+            _ => new Rectangle(sat.X, sat.Bottom + gap, sat.Width, sat.Height),
+        };
+    }
+
+    /// <summary>The side of a satellite's box toward this PC (or the other PC), where nothing else can stand.</summary>
+    private static Dir TowardPc(SatelliteScreen e) => e.Edge switch { Dir.Left => Dir.Right, Dir.Right => Dir.Left, Dir.Up => Dir.Down, _ => Dir.Up };
+
+    /// <summary>The side of a satellite's box nearest to a point, never the side toward the PC.</summary>
+    private static Dir SideToward(SatelliteScreen e, Rectangle sat, Point p)
+    {
+        int dx = p.X - (sat.X + sat.Width / 2), dy = p.Y - (sat.Y + sat.Height / 2);
+        Dir horizontal = dx >= 0 ? Dir.Right : Dir.Left, vertical = dy >= 0 ? Dir.Down : Dir.Up;
+        // Compare in units of the box, so a tall box does not favour left and right.
+        bool wide = Math.Abs(dx) * sat.Height >= Math.Abs(dy) * sat.Width;
+        Dir first = wide ? horizontal : vertical, second = wide ? vertical : horizontal;
+        return first != TowardPc(e) ? first : second;
+    }
+
+    private SatelliteScreen? _beyondDragged;
 
     /// <summary>Puts one more satellite on the canvas (Add phone or Pi on the Screens tab): at the far side from the
     /// other PC, beside any already there.</summary>
@@ -346,6 +387,32 @@ internal sealed class PlacementCanvas : Control
             if (!phoneLinked) g.DrawPath(outline, path);
             if (box.Width > 24 && box.Height > 30)
                 g.DrawString(phoneLinked || entry.Id == "" ? phoneName : phoneName + "\nnot connected", small, white, box, fmt);
+            if (entry.Beyond is { } beyondSide)
+            {
+                var bw = BeyondBox(pw, beyondSide);
+                if (_drag == DragKind.Beyond && entry == _beyondDragged)
+                    bw = BeyondBox(pw, SideToward(entry, pw, _phoneDragCenter));
+                var bb = ToCanvas(bw, scale, origin);
+                var st = BeyondState?.Invoke(entry) ?? (false, false, false, false);
+                bool beyondUp = phoneLinked && st.Connected;
+                using var beyondFill = new SolidBrush(beyondUp ? Color.FromArgb(0, 150, 136) : Color.FromArgb(160, 215, 208));
+                g.FillRectangle(beyondFill, bb);
+                if (!beyondUp) g.DrawRectangle(outline, bb.X, bb.Y, bb.Width, bb.Height);
+                string label = "Bluetooth\ncomputer\n" + (!phoneLinked ? "" : st.Pairing ? "pair it now" : beyondUp ? "" : st.Paired ? "not connected" : st.Speaks ? "not paired" : "");
+                if (bb.Width > 24 && bb.Height > 30) g.DrawString(label.TrimEnd('\n'), small, white, bb, fmt);
+                // The edge between them, green when the pointer can cross it.
+                if (beyondUp)
+                {
+                    var sb = ToCanvas(pw, scale, origin);
+                    switch (beyondSide)
+                    {
+                        case Dir.Right: g.DrawLine(reachable, sb.Right, sb.Y, sb.Right, sb.Bottom); break;
+                        case Dir.Left: g.DrawLine(reachable, sb.X, sb.Y, sb.X, sb.Bottom); break;
+                        case Dir.Up: g.DrawLine(reachable, sb.X, sb.Y, sb.Right, sb.Y); break;
+                        default: g.DrawLine(reachable, sb.X, sb.Bottom, sb.Right, sb.Bottom); break;
+                    }
+                }
+            }
             // The edge (or its part) the pointer crosses to it, in green like the others.
             if (!(_drag == DragKind.Phone && entry == _phoneDragged) && Anchor(entry, mineDrawn, layout.PeerInMine()) is { } anchor)
             {
@@ -445,6 +512,31 @@ internal sealed class PlacementCanvas : Control
         int mineHit = Array.FindIndex(mineWorld, m => m.Bounds.Contains(w));
         _dragView = (scale, origin);
         Capture = true;
+        if (PhoneBoxes(mineWorld, peerWorld).FirstOrDefault(b => b.Entry.Beyond is { } bs && BeyondBox(b.Box, bs).Contains(w)) is { Entry: not null } beyondHit)
+        {
+            var be = beyondHit.Entry;
+            if (one)
+            {
+                // Right click on the computer beyond a satellite: pair one now, the pointer kind, or remove it.
+                _dragView = null;
+                Capture = false;
+                var menu = new ContextMenuStrip();
+                bool linked = SatelliteState?.Invoke(be).Linked ?? false;
+                var pair = menu.Items.Add("Pair now: open its Bluetooth settings within 3 minutes and pick the satellite", null, (_, _) => PairBeyond?.Invoke(be));
+                pair.Enabled = linked && PairBeyond != null;
+                var plain = new ToolStripMenuItem("Plain mouse pointer (if the pointer does not move there; then pair again)") { Checked = be.BeyondPlainPointer };
+                plain.Click += (_, _) => { be.BeyondPlainPointer = !be.BeyondPlainPointer; SatellitesChanged?.Invoke(); Invalidate(); };
+                menu.Items.Add(plain);
+                menu.Items.Add("Remove the Bluetooth computer", null, (_, _) => { be.Beyond = null; SatellitesChanged?.Invoke(); Invalidate(); });
+                menu.Show(this, e.Location);
+                return;
+            }
+            _drag = DragKind.Beyond;
+            _beyondDragged = be;
+            _phoneDragCenter = w;
+            Invalidate();
+            return;
+        }
         if (PhoneBoxes(mineWorld, peerWorld).FirstOrDefault(b => b.Box.Contains(w)) is { Entry: not null } hit)
         {
             if (one)
@@ -455,6 +547,13 @@ internal sealed class PlacementCanvas : Control
                 var (_, liveName) = SatelliteState?.Invoke(hit.Entry) ?? (false, "");
                 string name = liveName != "" ? liveName : hit.Entry.Name != "" ? hit.Entry.Name : "this phone or Pi";
                 var menu = new ContextMenuStrip();
+                if (hit.Entry.Beyond == null)
+                    menu.Items.Add("Add a computer beyond it over Bluetooth (Chromebook, Mac, tablet; needs glissando-hid)", null, (_, _) =>
+                    {
+                        hit.Entry.Beyond = hit.Entry.Edge;     // further the same way
+                        SatellitesChanged?.Invoke();
+                        Invalidate();
+                    });
                 menu.Items.Add($"Remove {name}", null, (_, _) => RemovePhone(hit.Entry));
                 menu.Show(this, e.Location);
                 return;
@@ -526,6 +625,17 @@ internal sealed class PlacementCanvas : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_drag == DragKind.Beyond)
+        {
+            if (_beyondDragged is { } be && PhoneBoxes(Current.MineInWorld(), Current.PeerInMine()).FirstOrDefault(b => b.Entry == be) is { Entry: not null } sat)
+            {
+                var side = SideToward(be, sat.Box, _phoneDragCenter);
+                if (side != be.Beyond) { be.Beyond = side; SatellitesChanged?.Invoke(); }
+            }
+            _beyondDragged = null;
+            EndDrag();
+            return;
+        }
         if (_drag == DragKind.Phone)
         {
             if (_phoneDragged is { } moved && NearestPhonePlace(Current.MineInWorld(), Current.PeerInMine(), _phoneDragCenter) is { } place)
@@ -592,7 +702,7 @@ internal sealed class PlacementCanvas : Control
     {
         var (scale, origin) = _dragView ?? View();
         var w = ToWorld(canvasPoint, scale, origin);
-        if (_drag == DragKind.Phone) { _phoneDragCenter = w; Invalidate(); return; }
+        if (_drag is DragKind.Phone or DragKind.Beyond) { _phoneDragCenter = w; Invalidate(); return; }
         var proposed = new Point(w.X - _grab.X, w.Y - _grab.Y);
         // Align edges when they are within about eight canvas pixels of each other.
         int tolerance = (int)Math.Max(16, 8 / scale);
@@ -869,6 +979,9 @@ internal sealed class SettingsForm : Form
             var link = Phone.SatelliteHub.Current?.LinkOf(e);
             return (link != null, link?.Name ?? Phone.SatelliteHub.Current?.NameOf(e) ?? "");
         };
+        _canvas.BeyondState = e => Phone.SatelliteHub.Current?.LinkOf(e) is { } l
+            ? (l.BeyondConnected, l.BeyondPairing, l.BeyondPaired, l.SpeaksLayout) : (false, false, false, false);
+        _canvas.PairBeyond = e => Phone.SatelliteHub.Current?.PairBeyond(e);
         void ShowPhoneState()
         {
             var hub = Phone.SatelliteHub.Current;

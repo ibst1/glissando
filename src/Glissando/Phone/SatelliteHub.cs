@@ -40,6 +40,22 @@ public sealed class SatelliteHub : IDisposable
 
     internal void OnMirrorState(PhoneLink link, byte[] state) => MirrorStateReceived?.Invoke(link, state);
 
+    internal void OnLayoutState(PhoneLink link) => StateChanged?.Invoke();
+
+    /// <summary>The settings changed: every linked satellite hears where things stand around it now.</summary>
+    public void SendLayouts()
+    {
+        foreach (var l in Linked()) l.SendLayout();
+    }
+
+    /// <summary>Opens pairing on the satellite of this entry for a computer beyond it, for three minutes.</summary>
+    public bool PairBeyond(SatelliteScreen e)
+    {
+        if (LinkOf(e) is not { } link) return false;
+        link.SendLayout(pairNow: true);
+        return true;
+    }
+
     /// <summary>The satellites linked now that are one of this PC's entries.</summary>
     public PhoneLink[] Linked() { lock (_gate) return _links.Values.Where(l => l.Authenticated && l.Entry != null).ToArray(); }
     public string Status { get; private set; } = "off";
@@ -166,6 +182,7 @@ public sealed class SatelliteHub : IDisposable
             return;
         }
         if (claimed) { try { _s.Save(); } catch (Exception ex) { Log.Warn("save settings: " + ex.Message); } }
+        link.SendLayout();
         Log.Info($"satellite {link.Label}: at the {entry.Edge} edge of screen {(entry.Monitor == 0 ? "any" : entry.Monitor)}");
         SetStatus("linked");
     }

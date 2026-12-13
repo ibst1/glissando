@@ -61,18 +61,23 @@ Without a passphrase only the Pi and the Bluetooth computer take part.
     sudo ./install.sh hid
 
 It asks for the passphrase (or takes it from `/etc/glissando-pi.conf`) and replaces the plain screen service,
-which it includes. Then:
+which it includes. Everything else is set on the PC's Screens tab; no file needs editing:
 
-1. On the Chromebook, open the Bluetooth settings and pair with the Pi (it shows under its host name) like any
-   keyboard.
-2. On the PC, place the Pi on the Screens tab as before (*Add phone, Pi or PC*), and tick *Other Glissando PCs may
-   add this PC as a screen*.
-3. In `/etc/glissando-hid.conf`, set `other_width` and `other_height` to the Chromebook's screen size as it shows
-   it (Settings, Device, Displays, *Display size*), then `sudo systemctl restart glissando-hid`.
+1. Place the Pi there as before (*Add phone, Pi or PC*) and drag it to its edge.
+2. Right-click the Pi's box, *Add a computer beyond it over Bluetooth*: a teal box appears beside it. Drag it to
+   the side of the Pi where the Chromebook stands.
+3. Right-click the teal box, *Pair now*, and within three minutes pair with the Pi in the Chromebook's Bluetooth
+   settings, like any keyboard (it shows under the Pi's host name). The box turns solid once it is connected.
+4. Tick *Other Glissando PCs may add this PC as a screen* (Options), so the Pi's own mouse can drive the PC.
 
-**Where things stand.** The Pi learns which side the PC is on from where the PC's Screens tab places the Pi, the
-first time the PC's pointer comes over, so moving the Pi's box there moves it here too. The Chromebook goes on
-the opposite side of the Pi, unless `side` says otherwise; `pc_side` fixes the PC's side by hand.
+If the pointer does not move on the Chromebook, tick *Plain mouse pointer* on the teal box, remove the Pi in the
+Chromebook's Bluetooth settings and pair again.
+
+Without any Glissando PC, the Chromebook is to the right of the Pi; `side` in `/etc/glissando-hid.conf` moves it,
+and `sudo systemctl reload glissando-hid` opens pairing for three minutes.
+
+Only one computer can pair with the Pi, and only while pairing is open, so nobody nearby can pair with it and
+read what is typed.
 
 Slide the pointer through an edge and it carries on on the computer there at the matching point; the keyboard
 follows. Back through the same edge returns. Scroll Lock jumps between the Pi and the next computer
@@ -81,15 +86,6 @@ travel as physical keys: give all the computers the same keyboard layout.
 
 The service takes over the Pi's mice and moves its pointer itself, so it always knows where the pointer is
 (`speed` and `accel` set how it feels). Touchscreens are left alone.
-
-Only one computer can pair as the Bluetooth computer, and only while pairing is open: until the first one has
-paired, and for three minutes after `sudo systemctl reload glissando-hid`. Outside that window the Pi is not
-discoverable and refuses pairing, so nobody nearby can pair with it and read what is typed.
-
-**Pointer kind.** By default the Chromebook gets an absolute pointer (like a virtual machine's tablet), which
-makes it come and go exactly at the edge. If the pointer does not move there, set `pointer = relative`, remove
-the Pi in the Chromebook's Bluetooth settings and pair again. With a relative pointer, turn off mouse
-acceleration on the Chromebook, so the Pi's estimate of where its pointer is stays right.
 
 ## Tests
 

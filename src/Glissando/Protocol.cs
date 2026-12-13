@@ -77,6 +77,9 @@ public enum FrameType : byte
     MirrorButton = 71,     // PC->phone (TCP): 1 back, 2 home, 3 recent apps
     MirrorSize = 72,       // PC->phone (TCP): maxW(u16) maxH(u16): this window's size; the phone re-encodes to fit
     MirrorKeyframe = 73,   // PC->phone (TCP): empty: send a key frame now
+    // A computer beyond a Linux satellite, which glissando-hid reaches as a Bluetooth keyboard and mouse (pi/README.md).
+    PhoneLayout = 74,      // PC->satellite (BLE): pcSide(1: Dir, the satellite's side toward this PC; 255 unknown) beyond(1: Dir, 255 none) flags(1: bit0 plain (relative) pointer, bit1 open pairing now)
+    PhoneLayoutState = 75, // satellite->PC (BLE): flags(1: bit0 the computer beyond is connected, bit1 pairing is open, bit2 one is paired)
 }
 
 public readonly record struct Frame(FrameType Type, byte[] Payload)

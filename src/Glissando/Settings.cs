@@ -362,6 +362,11 @@ public sealed class SatelliteScreen
     /// <summary>It lies at the other PC's screen: Edge and Monitor are that PC's, and that PC says when its cursor goes
     /// over (Frame.PhoneCross).</summary>
     public bool OnPeer { get; set; }
+    /// <summary>A computer beyond this satellite (a Chromebook, a Mac, a tablet) that the satellite drives as a Bluetooth
+    /// keyboard and mouse (glissando-hid): the side of the satellite it stands at, or null for none.</summary>
+    public Dir? Beyond { get; set; }
+    /// <summary>The computer beyond gets a plain (relative) mouse pointer, for one that does not take an absolute one.</summary>
+    public bool BeyondPlainPointer { get; set; }
 
     public SatelliteScreen Clone() => (SatelliteScreen)MemberwiseClone();
 }

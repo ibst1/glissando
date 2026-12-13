@@ -32,11 +32,23 @@ class _Router:
 
 
 class RoutedSatellite(Satellite):
-    def __init__(self, switch: Switch, local, *args, on_home=lambda side: None, **kw):
+    def __init__(self, switch: Switch, local, *args, on_home=lambda side: None, on_layout=lambda *a: None, **kw):
         super().__init__(*args, injector=_Router(switch, local), **kw)
         self.switch = switch
         self.on_home = on_home          # the side the PC is on, learnt each time it comes in
+        self.on_layout = on_layout      # (pc side or None, beyond side or None, plain pointer, pair now) from the Screens tab
         switch.on_pc_return = self._returned
+
+    def control(self, f: p.Frame) -> None:
+        if f.type == p.PHONE_LAYOUT and len(f.payload) >= 3:
+            pc, beyond, flags = f.payload[0], f.payload[1], f.payload[2]
+            self.on_layout(SIDE.get(pc), SIDE.get(beyond), bool(flags & 1), bool(flags & 2))
+            return
+        super().control(f)
+
+    def send_layout_state(self, connected: bool, pairing: bool, paired: bool) -> None:
+        if self.authenticated:
+            self.send(p.Frame(p.PHONE_LAYOUT_STATE, bytes([int(connected) | int(pairing) << 1 | int(paired) << 2])))
 
     def enter(self, along: float, d: int) -> None:
         self.home = p.opposite(d)

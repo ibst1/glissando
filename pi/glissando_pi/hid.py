@@ -9,7 +9,9 @@
 
     python3 -m glissando_pi.hid [--config /etc/glissando-hid.conf] [-v]
 
-The config file holds key = value lines, all optional:
+Nothing needs setting by hand when a Glissando PC takes part: its Screens tab places this machine and the
+Bluetooth computer beyond it (right-click this machine's box there), opens pairing and picks the pointer kind,
+and tells this machine (PhoneLayout). The config file can still hold key = value lines, all optional:
     passphrase   = ...         the Glissando PCs' passphrase; without it, no PC takes part
     side         = right       where the Bluetooth computer stands, seen from this screen: left right up down
                                (default: opposite the PC, else right)
@@ -84,8 +86,13 @@ async def run(cfg: dict[str, str]) -> None:
         return fixed or screen.detect() or (1920, 1080)
 
     hid_side_fixed = _side(cfg.get("side", ""), "side")
+    # Once a PC's Screens tab has placed the Bluetooth computer (PhoneLayout), that wins: "none" or a side.
+    placed = _load("beyond")
+    if placed and placed != "none" and placed not in SIDES:
+        placed = ""
     pc_side = _side(cfg.get("pc_side", ""), "pc_side") or _side(_load("pc-side"), "pc-side")
-    absolute = cfg.get("pointer", "absolute").lower() != "relative"
+    plain = _load("plain-pointer")
+    absolute = (plain != "yes") if plain else cfg.get("pointer", "absolute").lower() != "relative"
     key_name = cfg.get("switch_key", "scrolllock").lower()
     switch_key = None if key_name in ("", "none", "off") else e.ecodes.get("KEY_" + key_name.upper())
     if key_name not in ("", "none", "off") and switch_key is None:
@@ -107,11 +114,12 @@ async def run(cfg: dict[str, str]) -> None:
     pc = None
 
     def lay_out() -> None:
-        hid_side = hid_side_fixed or (OPPOSITE[pc_side] if pc_side else "right")
+        hid_side = (None if placed == "none" else placed) if placed else \
+            hid_side_fixed or (OPPOSITE[pc_side] if pc_side else "right")
         if pc is not None:
             sw.place(pc_side if pc_side and pc_side != hid_side else None, pc)
         sw.place(hid_side, bt)
-        log.info("layout: Bluetooth computer to the %s%s", hid_side,
+        log.info("layout: Bluetooth computer %s%s", f"to the {hid_side}" if hid_side else "none",
                  f", PC to the {pc_side}" if pc is not None and pc_side else "")
 
     def on_hid_connected(up: bool) -> None:
@@ -123,6 +131,8 @@ async def run(cfg: dict[str, str]) -> None:
     hid = HidPeripheral(name, absolute, on_hid_connected, adapter=cfg.get("adapter") or None)
 
     sat = central = link = None
+    stop, restart = asyncio.Event(), asyncio.Event()
+    state_sent: list = [None]
     passphrase = normalize_passphrase(cfg.get("passphrase", ""))
     if passphrase:
         from .ble import BlePeripheral
@@ -141,10 +151,32 @@ async def run(cfg: dict[str, str]) -> None:
             _save("pc-side", side)
             lay_out()
 
+        def layout_from_pc(pc: str | None, beyond: str | None, plain_pointer: bool, pair_now: bool) -> None:
+            """The PC's Screens tab says where things stand (PhoneLayout)."""
+            nonlocal pc_side, placed
+            want = beyond or "none"
+            if (pc and pc != pc_side and not cfg.get("pc_side")) or want != placed:
+                if pc and not cfg.get("pc_side"):
+                    pc_side = pc
+                    _save("pc-side", pc)
+                placed = want
+                _save("beyond", want)
+                lay_out()
+            if plain_pointer == absolute:
+                # The other computer keeps the report map from pairing: a new pointer kind needs a restart (and
+                # pairing again, which the Screens tab says).
+                _save("plain-pointer", "yes" if plain_pointer else "no")
+                log.info("pointer kind changed on the PC's Screens tab: restarting")
+                restart.set()
+                stop.set()
+            if pair_now:
+                hid.open_window()
+            state_sent[0] = None          # answer with the state now
+
         ble: BlePeripheral | None = None
         sat = RoutedSatellite(sw, injector, crypto=LinkCrypto(key=key), send=lambda pkt: ble.send(pkt) if ble else None,
                               screen=size, name=name, device_id=device_id(), layout=layout, on_home=learnt,
-                              status=log.info)
+                              on_layout=lambda *a: layout_from_pc(*a), status=log.info)
         ble = BlePeripheral(on_packet=sat.on_packet, on_link=sat.on_link, adapter=cfg.get("adapter") or None)
 
         central: PcCentral | None = None
@@ -162,7 +194,6 @@ async def run(cfg: dict[str, str]) -> None:
     injector.move_to(round(sw.x), round(sw.y))
 
     loop = asyncio.get_running_loop()
-    stop = asyncio.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(s, stop.set)
     loop.add_signal_handler(signal.SIGUSR1, hid.open_window)     # systemctl reload glissando-hid
@@ -186,6 +217,10 @@ async def run(cfg: dict[str, str]) -> None:
         await hid.tick()
         if sat is not None:
             sat.tick()
+            state = (hid.connected, hid.window_open(), bool(hid.peer), sat.authenticated)
+            if state != state_sent[0]:
+                state_sent[0] = state
+                sat.send_layout_state(*state[:3])
             link.tick(driving=bool(sw.away and sw.targets.get(sw.away) is pc))
         n += 1
         if n % 10 == 0 and not sw.away and sw.source != "pc":
@@ -195,6 +230,8 @@ async def run(cfg: dict[str, str]) -> None:
         sw.toggle()
     reader.cancel()
     injector.close()
+    if restart.is_set():
+        raise SystemExit(3)       # systemd starts it again (Restart=always)
 
 
 def main() -> None:
