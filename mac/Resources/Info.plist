@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>se.glissando.mac</string>
+    <key>CFBundleName</key><string>Glissando</string>
+    <key>CFBundleDisplayName</key><string>Glissando</string>
+    <key>CFBundleExecutable</key><string>Glissando</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>CFBundleIconFile</key><string>Glissando</string>
+    <key>LSMinimumSystemVersion</key><string>10.15</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Glissando links this Mac to your other computers over Bluetooth, to share one mouse, keyboard and clipboard.</string>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>Glissando links this Mac to your other computers over Bluetooth, to share one mouse, keyboard and clipboard.</string>
+</dict>
+</plist>

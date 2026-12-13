@@ -136,6 +136,9 @@ internal sealed class TrayContext : ApplicationContext, IClipboardAccess
     {
         _settings = settings;
         Layout.WormholesEnabled = settings.Wormholes;
+        // Clipboard text to and from a Mac over a satellite link (Phone/SatelliteClipboard.cs).
+        Phone.SatelliteClipboard.Access = this;
+        Phone.SatelliteClipboard.Enabled = () => _settings.SyncClipboard;
         _iconIdle = TrayIcons.Make(Color.FromArgb(150, 150, 150));
         _iconReady = TrayIcons.Make(Color.FromArgb(76, 175, 80));
         _iconControlling = TrayIcons.Make(Color.FromArgb(66, 133, 244));

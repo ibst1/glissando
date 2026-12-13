@@ -18,7 +18,7 @@ namespace Glissando.Phone;
 /// </summary>
 public sealed class SatelliteServer : IDisposable
 {
-    private const byte MyVersion = 2;
+    private const byte MyVersion = SatelliteClipboard.Version;   // 3: takes clipboard text and typed text; 2: link keys
     private const double ControlTimeoutMs = 2500;
 
     private readonly Settings _s;
@@ -42,6 +42,10 @@ public sealed class SatelliteServer : IDisposable
     private Dir _home;
     private readonly HashSet<ushort> _keysDown = [];
     private readonly HashSet<byte> _buttonsDown = [];
+    // Keys that typed their text as characters (from a Mac): their release types nothing either.
+    private readonly HashSet<ushort> _textKeys = [];
+    private int _peerVersion;
+    private SatelliteClipboard _clip = new();
 
     public bool Authenticated { get; private set; }
     public bool Driven => _active;
@@ -156,6 +160,8 @@ public sealed class SatelliteServer : IDisposable
         _owner = null;
         _ownerId = "";
         _acked = _heard = false;
+        _peerVersion = 0;
+        _clip = new();
         Authenticated = false;
         _crypto?.EndSession();
         StateChanged?.Invoke();
@@ -197,6 +203,7 @@ public sealed class SatelliteServer : IDisposable
             case FrameType.PhoneHello:
                 if (f.Payload.Length < 17 || f.Payload[0] < 1) return;
                 _pcName = Encoding.UTF8.GetString(f.Payload, 17, f.Payload.Length - 17);
+                _peerVersion = f.Payload[0];
                 Send(Frame.HelloAck(f.Payload.AsSpan(1, 16)));
                 if (f.Payload[0] >= 2 && !_crypto.HasSession) _crypto.StartSession(f.Payload.AsSpan(1, 16), _nonce);
                 _heard = true;
@@ -268,7 +275,10 @@ public sealed class SatelliteServer : IDisposable
                 Wheel(f.I16(0), f.Payload[2] != 0);
                 break;
             case FrameType.PhoneKey when _active && f.Payload.Length >= 3:
-                Key(f.U16(0), (f.Payload[2] & 1) != 0);
+                Key(f.U16(0), f.Payload[2], Encoding.UTF8.GetString(f.Payload, 3, f.Payload.Length - 3));
+                break;
+            case FrameType.Clipboard when _peerVersion >= SatelliteClipboard.Version:
+                _clip.Incoming(f, _pcName);
                 break;
         }
     }
@@ -297,6 +307,7 @@ public sealed class SatelliteServer : IDisposable
     {
         foreach (var vk in _keysDown.ToArray()) Client.InputInjector.SendKey(vk, 0, up: true, IsExtended(vk));
         _keysDown.Clear();
+        _textKeys.Clear();
         foreach (var b in _buttonsDown.ToArray()) SendButton(b, false);
         _buttonsDown.Clear();
         if (!_active) return;
@@ -325,6 +336,9 @@ public sealed class SatelliteServer : IDisposable
             p[2] = (byte)_home;
             Send(new Frame(FrameType.PhoneReturn, p));
             Leave();
+            // This PC's clipboard goes back with the pointer (read off this thread: it waits for the UI thread).
+            if (_peerVersion >= SatelliteClipboard.Version)
+                _ = Task.Run(() => { var c = _clip.Outgoing(); lock (_gate) foreach (var x in c) Send(x); });
             return;
         }
         Native.Send(Native.Mouse(Native.MOUSEEVENTF_MOVE, dx, dy));
@@ -360,12 +374,28 @@ public sealed class SatelliteServer : IDisposable
     internal static bool IsExtended(ushort vk) => vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28
         or 0x2D or 0x2E or 0x2C or 0x6F or 0x90 or 0xA3 or 0xA5 or 0x5B or 0x5C or 0x5D;
 
-    private void Key(ushort vk, bool up)
+    private void Key(ushort vk, byte flags, string text)
     {
+        bool up = (flags & 1) != 0;
+        if (up && _textKeys.Remove(vk)) return;
+        // A character typed on a Mac, with no shortcut held: typed here as that character, so what the Mac's
+        // layout puts on a key (and its Option characters, @ { [ ...) comes out whatever this PC's layout is.
+        if (!up && _peerVersion >= SatelliteClipboard.Version && (flags & (2 | 16)) == 0 && IsPrintable(text))
+        {
+            _textKeys.Add(vk);
+            foreach (char ch in text)
+            {
+                Client.InputInjector.SendKey(Client.InputInjector.VK_PACKET, ch, up: false, ext: false);
+                Client.InputInjector.SendKey(Client.InputInjector.VK_PACKET, ch, up: true, ext: false);
+            }
+            return;
+        }
         if (up) { if (!_keysDown.Remove(vk)) return; }
         else _keysDown.Add(vk);
         Client.InputInjector.SendKey(vk, 0, up, IsExtended(vk));
     }
+
+    private static bool IsPrintable(string s) => s.Length > 0 && s.All(c => c >= 0x20 && c != 0x7F);
 
     private void Send(Frame f)
     {

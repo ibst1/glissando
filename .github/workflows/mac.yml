@@ -1,0 +1,64 @@
+name: Mac app
+
+# Builds the Mac app (mac/) as one universal app for Intel and Apple-chip Macs, runs its tests, and publishes
+# the zipped app as a pre-release, so a Mac can download it directly.
+on:
+  push:
+    paths: ['mac/**', '.github/workflows/mac.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Tests
+        working-directory: mac
+        run: swift test
+
+      # A fixed signing certificate (self-signed is enough) in the repository secrets keeps the app's
+      # macOS permissions (Accessibility, Input Monitoring) from one version to the next.
+      - name: Signing certificate
+        env:
+          P12: ${{ secrets.MAC_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then echo "No MAC_SIGNING_P12 secret: the app is signed ad hoc."; exit 0; fi
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p ci "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p ci "$KC"
+          echo "$P12" | base64 -d > "$RUNNER_TEMP/sign.p12"
+          security import "$RUNNER_TEMP/sign.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-certificate -c "Glissando Code Signing" -p "$KC" > "$RUNNER_TEMP/sign.cer"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/sign.cer"
+          security find-identity -p codesigning "$KC"
+          echo "GLISSANDO_SIGN_IDENTITY=Glissando Code Signing" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        working-directory: mac
+        run: scripts/bundle.sh "0.1.${{ github.run_number }}" "$GITHUB_WORKSPACE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glissando-mac
+          path: Glissando-mac.zip
+
+      - name: Pre-release with the app
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mac-0.1.${{ github.run_number }}
+          name: Glissando Mac 0.1.${{ github.run_number }} (${{ github.ref_name }})
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: Glissando-mac.zip
+          body: Mac app for Glissando (Intel and Apple chip, macOS 10.15 or later), built from ${{ github.ref_name }} at ${{ github.sha }}. Download the zip on the Mac, unzip it, move Glissando to Applications, then right-click it and choose Open the first time.
