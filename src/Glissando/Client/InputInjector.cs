@@ -88,7 +88,7 @@ public sealed class InputInjector
         (Native.VK_LWIN, true, "LWin"), (Native.VK_RWIN, true, "RWin"),
     ];
     private readonly Dictionary<ushort, long> _orphanSince = [];
-    private const ushort VK_PACKET = 0xE7;
+    internal const ushort VK_PACKET = 0xE7;
 
     /// <summary>Whether this PC's own keyboard holds any key (InputCapture). Unset: assume it does, release nothing.</summary>
     public Func<bool>? AnyPhysicalKeyDown;

@@ -22,7 +22,7 @@ public sealed class PhoneLink : IDisposable
     public static readonly Guid Rx = new("6c1d0a21-9a3e-4b8f-8d2e-7f5c1e2a3b40");   // this PC writes
     public static readonly Guid Tx = new("6c1d0a22-9a3e-4b8f-8d2e-7f5c1e2a3b40");   // the satellite notifies
 
-    private const byte MyVersion = 2;
+    private const byte MyVersion = SatelliteClipboard.Version;   // 3: takes clipboard text; 2: link keys
 
     private readonly SatelliteHub _hub;
     private readonly LinkCrypto _crypto;
@@ -44,6 +44,9 @@ public sealed class PhoneLink : IDisposable
     public string Name { get; private set; } = "";
     public Size Screen { get; private set; }
     public int Version { get; private set; }
+    /// <summary>The version in the satellite's hello as it sent it (3 and later take clipboard text).</summary>
+    public int PeerVersion { get; private set; }
+    private readonly SatelliteClipboard _clip = new();
     /// <summary>The settings entry this link drives, once the hub has matched it (null until then).</summary>
     public SatelliteScreen? Entry { get; set; }
 
@@ -129,6 +132,9 @@ public sealed class PhoneLink : IDisposable
                     p[2] = (byte)c.Dir;
                     lock (_held) _held.Clear();
                     Send(new Frame(FrameType.PhoneEnter, p));
+                    // This PC's clipboard goes along (read off the input-hook thread: it waits for the UI thread).
+                    if (PeerVersion >= SatelliteClipboard.Version)
+                        _ = Task.Run(() => { foreach (var c in _clip.Outgoing()) Send(c); });
                 }
                 break;
             case FrameType.Key:
@@ -216,6 +222,9 @@ public sealed class PhoneLink : IDisposable
             case FrameType.Bye:
                 _dropped.TrySetResult();
                 break;
+            case FrameType.Clipboard:
+                if (Authenticated && PeerVersion >= SatelliteClipboard.Version) _clip.Incoming(f, Label);
+                break;
             case FrameType.PhoneMirrorState:
                 if (Authenticated) _hub.OnMirrorState(this, f.Payload);
                 break;
@@ -233,6 +242,7 @@ public sealed class PhoneLink : IDisposable
         Name = Encoding.UTF8.GetString(pl, nameAt, pl.Length - nameAt);
         Id = version >= 2 ? Convert.ToHexString(pl, 21, 8) : "v1:" + Name;
         Version = version;
+        PeerVersion = pl[0];
         Send(Frame.HelloAck(pl.AsSpan(1, 16)));
         // This PC's hello goes once the satellite has spoken, in the version it speaks (a version 1 app ignores any
         // other), and again whenever it says hello while ours is unanswered, in case ours was lost.
