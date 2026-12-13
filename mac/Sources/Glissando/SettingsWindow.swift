@@ -145,7 +145,7 @@ final class ScreensView: NSView {
 
     private struct Laid { var display: Display; var rect: NSRect }
 
-    private func layout() -> [Laid] {
+    private func arrangement() -> [Laid] {
         let ds = MacInjector.activeDisplays()
         let all = Rect.union(ds.map { $0.bounds })
         let area = NSRect(x: boxSize.width + 16, y: boxSize.height + 16, width: bounds.width - 2 * (boxSize.width + 16),
@@ -237,7 +237,7 @@ final class ScreensView: NSView {
     override func draw(_ dirty: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         bounds.fill()
-        let laid = layout()
+        let laid = arrangement()
         for (i, l) in laid.enumerated() {
             NSColor.systemBlue.withAlphaComponent(0.25).setFill()
             NSColor.systemBlue.setStroke()
@@ -282,7 +282,7 @@ final class ScreensView: NSView {
     // ---- dragging ----
 
     private func hit(_ pt: NSPoint) -> (String, String, NSRect)? {
-        for (p, r) in placedBoxes(layout()) where r.contains(pt) { return (p.id, p.name, r) }
+        for (p, r) in placedBoxes(arrangement()) where r.contains(pt) { return (p.id, p.name, r) }
         for b in shelfBoxes() where b.2.contains(pt) { return b }
         return nil
     }
@@ -317,7 +317,7 @@ final class ScreensView: NSView {
     }
 
     private func nearestSide(_ pt: NSPoint) -> (UInt32, Dir)? {
-        let laid = layout()
+        let laid = arrangement()
         var best: (UInt32, Dir, CGFloat)?
         for (l, side) in sides(laid) {
             let r = l.rect
@@ -335,7 +335,7 @@ final class ScreensView: NSView {
 
     override func rightMouseDown(with e: NSEvent) {
         let pt = convert(e.locationInWindow, from: nil)
-        guard let (p, _) = placedBoxes(layout()).first(where: { $0.1.contains(pt) }) else { return }
+        guard let (p, _) = placedBoxes(arrangement()).first(where: { $0.1.contains(pt) }) else { return }
         let m = NSMenu()
         let i = NSMenuItem(title: "Stop using \(p.name) from here", action: #selector(remove(_:)), keyEquivalent: "")
         i.representedObject = p.id
