@@ -77,7 +77,9 @@ public struct Frame: Equatable {
 
     // ---- builders ----
 
-    public static let version: UInt8 = 2
+    /// 3: takes clipboard text (and a PC types this Mac's characters as characters); 2: link keys.
+    public static let version: UInt8 = 3
+    public static let clipboardVersion: UInt8 = 3
 
     /// A satellite's hello, version 2: version(1) nonce(16) width(u16) height(u16) id(8) name(UTF-8, at most 40 bytes).
     public static func satelliteHello(nonce: Data, width: Int, height: Int, id: Data, name: String) -> Frame {
@@ -139,7 +141,7 @@ public struct Frame: Equatable {
 
 extension Data {
     mutating func appendU16(_ v: Int) {
-        let c = UInt16(clamping: max(0, min(65535, v)))
+        let c = UInt16(clamping: Swift.max(0, Swift.min(65535, v)))
         append(UInt8(c & 0xFF))
         append(UInt8(c >> 8))
     }

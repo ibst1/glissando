@@ -81,15 +81,11 @@ public enum KeyDerivation {
 
     /// PBKDF2-HMAC-SHA256 of the passphrase, 32 bytes: the key every Glissando machine derives from it.
     public static func key(passphrase: String) -> Data {
-        let pw = Array(passphrase.utf8)
+        let pw = Array(passphrase.utf8).map { Int8(bitPattern: $0) }
         var out = [UInt8](repeating: 0, count: 32)
         let s = Array(salt)
-        _ = pw.withUnsafeBufferPointer { pwp in
-            pwp.baseAddress!.withMemoryRebound(to: Int8.self, capacity: pw.count) { pwc in
-                CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pw.isEmpty ? "" : pwc, pw.count, s, s.count,
-                                     CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), iterations, &out, out.count)
-            }
-        }
+        _ = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), pw, pw.count, s, s.count,
+                                 CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), iterations, &out, out.count)
         return Data(out)
     }
 

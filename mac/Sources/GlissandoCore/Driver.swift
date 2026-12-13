@@ -28,6 +28,7 @@ public final class DriverLink {
     public private(set) var authenticated = false
     public private(set) var driving = false
     public private(set) var peerName = ""
+    public private(set) var peerVersion: UInt8 = 0
     public private(set) var peerId = ""          // hex of its 8-byte hello id; "v1:name" before version 2
     public private(set) var peerSize = (w: 0, h: 0)
     private var acked = false, heard = false
@@ -100,6 +101,7 @@ public final class DriverLink {
     func hello(_ f: Frame) {
         guard f.count >= 21, f.u8(0) >= 1 else { return }
         let version = min(f.u8(0), Frame.version)
+        peerVersion = version
         let nameAt = version >= 2 ? 29 : 21
         guard f.count >= nameAt else { return }
         peerName = String(decoding: f.bytes(nameAt), as: UTF8.self)
@@ -144,7 +146,7 @@ public final class DriverLink {
     }
 
     func sendClipboardIfChanged() {
-        guard syncClipboard, let text = readClipboard(), !text.isEmpty, text != lastSynced else { return }
+        guard syncClipboard, peerVersion >= Frame.clipboardVersion, let text = readClipboard(), !text.isEmpty, text != lastSynced else { return }
         lastSynced = text
         clipId &+= 1
         for f in ClipboardFrames.frames(id: clipId, text: text) { send(f) }

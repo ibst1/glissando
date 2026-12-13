@@ -40,6 +40,7 @@ public final class SatelliteLink {
     public private(set) var authenticated = false
     public private(set) var active = false
     public private(set) var driverName = ""
+    public private(set) var driverVersion: UInt8 = 0
     private var acked = false, heard = false
     private var myNonce = Data()
     private var lastHello = 0.0
@@ -99,6 +100,7 @@ public final class SatelliteLink {
         case FrameType.phoneHello:
             guard f.count >= 17, f.u8(0) >= 1 else { return }
             driverName = String(decoding: f.bytes(17), as: UTF8.self)
+            driverVersion = f.u8(0)
             send(Frame(FrameType.helloAck, f.bytes(1, 17)))
             if f.u8(0) >= 2 && !crypto.hasSession {
                 crypto.startSession(centralNonce: f.bytes(1, 17), peripheralNonce: myNonce)
@@ -253,7 +255,7 @@ public final class SatelliteLink {
     }
 
     func sendClipboardIfChanged() {
-        guard syncClipboard, let text = readClipboard(), !text.isEmpty, text != lastSynced else { return }
+        guard syncClipboard, driverVersion >= Frame.clipboardVersion, let text = readClipboard(), !text.isEmpty, text != lastSynced else { return }
         lastSynced = text
         clipId &+= 1
         for f in ClipboardFrames.frames(id: clipId, text: text) { send(f) }
