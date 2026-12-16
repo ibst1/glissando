@@ -29,6 +29,11 @@ internal sealed class Updater : IDisposable
     private DateTime _nextGitHub = DateTime.UtcNow.AddSeconds(60 + Random.Shared.Next(60));
     private bool _downloading;
     private string? _pending;
+    // The file at our path as it was when we started (it is us then), and the version last read from it.
+    private readonly (DateTime, long) _startStamp;
+    private (DateTime, long) _readStamp;
+    private string? _readVersion;
+    private readonly object _readGate = new();   // the UI thread's tick and the download both ask
 
     /// <summary>A newer build is now ready here (on the UI thread).</summary>
     public event Action? Changed;
@@ -36,6 +41,7 @@ internal sealed class Updater : IDisposable
     public Updater(Func<bool> enabled, Action<string?> announce)
     {
         _enabled = enabled; _announce = announce;
+        _startStamp = Stamp();
         CleanUp();
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
@@ -93,7 +99,7 @@ internal sealed class Updater : IDisposable
         {
             var fi = new FileInfo(_exe);
             if (!fi.Exists || DateTime.UtcNow - fi.LastWriteTimeUtc < TimeSpan.FromSeconds(20)) return null;
-            string? v = FileVersionInfo.GetVersionInfo(_exe).ProductVersion;
+            string? v = ExeVersion();
             return Build(v) > Build(Program.Version) ? v : null;
         }
         catch (Exception ex) { Log.Warn("update: reading the exe's version: " + ex.Message); return null; }
@@ -109,7 +115,7 @@ internal sealed class Updater : IDisposable
             string tag = doc.RootElement.GetProperty("tag_name").GetString() ?? "";
             if (Build(tag) <= Math.Max(Build(Program.Version), Build(_pending))) return;
             // Another source may already have put it (or a newer one) here.
-            if (Build(FileVersionInfo.GetVersionInfo(_exe).ProductVersion) >= Build(tag)) return;
+            if (Build(ExeVersion()) >= Build(tag)) return;
             string? url = null;
             foreach (var a in doc.RootElement.GetProperty("assets").EnumerateArray())
                 if (string.Equals(a.GetProperty("name").GetString(), "Glissando.exe", StringComparison.OrdinalIgnoreCase))
@@ -128,9 +134,43 @@ internal sealed class Updater : IDisposable
             else File.Move(_exe, _exe + ".old", overwrite: true);
             File.Move(part, _exe);
             File.SetLastWriteTimeUtc(_exe, DateTime.UtcNow.AddMinutes(-1));   // no need to wait for it to settle
+            _readStamp = Stamp(); _readVersion = tag.TrimStart('v');
             Log.Info($"update: {tag} is in place");
         }
         catch (Exception ex) { Log.Warn("update: GitHub check failed: " + ex.Message); }
+    }
+
+    private (DateTime, long) Stamp()
+    {
+        try { var fi = new FileInfo(_exe); return fi.Exists ? (fi.LastWriteTimeUtc, fi.Length) : default; }
+        catch { return default; }
+    }
+
+    /// <summary>The version of the exe now at our path. Not FileVersionInfo on that path: Windows reads the version
+    /// from the module loaded under that name, which is this running exe even after it was moved aside - so a new
+    /// build there always read as this one, was never announced, and was downloaded again every 15 minutes, failing
+    /// to move the running exe onto ".old" (that is where it was already; "Access to the path is denied",
+    /// 2026-12-15/16). A file that changed since we started is read from a copy under another name, once.</summary>
+    private string? ExeVersion()
+    {
+        lock (_readGate) return ReadExeVersion();
+    }
+
+    private string? ReadExeVersion()
+    {
+        var stamp = Stamp();
+        if (stamp == default) return null;
+        if (stamp == _startStamp) return Program.Version;
+        if (stamp == _readStamp) return _readVersion;
+        string copy = Path.Combine(Path.GetTempPath(), $"Glissando-version-{Environment.ProcessId}.exe");
+        try
+        {
+            File.Copy(_exe, copy, overwrite: true);
+            _readVersion = FileVersionInfo.GetVersionInfo(copy).ProductVersion;
+            _readStamp = stamp;
+            return _readVersion;
+        }
+        finally { try { File.Delete(copy); } catch { /* next time */ } }
     }
 
     /// <summary>The exe a previous update moved aside, and a download that never finished.</summary>
